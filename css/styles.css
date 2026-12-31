@@ -369,3 +369,51 @@ dialog::backdrop { background: rgba(12, 59, 33, .45); }
   text-align: start;
 }
 .student-name-btn:hover .student-name { text-decoration: underline; }
+
+/* ---------- Muse-app measurements (approved 2027-01-01) ----------
+   Same look/colors/functions; only font, button and spacing sizes:
+   base 15px, headings 16-18px, secondary 13px, buttons ~42px tall,
+   tighter card padding/spacing, softer corners. */
+html { font-size: 15px; }
+:root { --radius: 16px; }
+body { font-size: 15px; line-height: 1.55; }
+h1, .view-title { font-size: 18px; }
+h2, .section-title, .invite-notice h2 { font-size: 16px; }
+h3, .modal-head h3 { font-size: 16px; }
+.brand { font-size: 16px; }
+.student-name { font-size: 16px; }
+.muted, .student-card .meta-line, .card-progress,
+.total-card .total-label, .total-card .total-sub,
+.field-hint, .meta-grid, label { font-size: 13px; }
+.badge, .rating-badge { font-size: 12px; }
+.btn {
+  min-height: 42px; padding: 11px 16px; border-radius: 12px;
+  font-size: 15px; line-height: 1.25;
+}
+.btn-small { min-height: 36px; padding: 7px 12px; font-size: 13px; }
+.quick-actions .btn { min-height: 42px; padding: 11px 12px; }
+input, select, textarea {
+  min-height: 42px; padding: 10px 12px; border-radius: 12px; font-size: 15px;
+}
+.card { padding: 13px; margin-block-end: 10px; }
+.main { padding: 13px; padding-bottom: 3rem; }
+.header-inner { padding: 9px 13px; }
+.menu-btn { width: 40px; height: 40px; font-size: 19px; border-radius: 12px; }
+.drawer { padding: 14px; gap: 12px; }
+.drawer-nav .nav-tab { min-height: 42px; padding: 10px 12px; border-radius: 12px; }
+.chip { min-height: 36px; padding: 7px 14px; font-size: 13px; }
+.filter-chips { margin-block-end: 10px; }
+.student-list, .teacher-list, .activity-list, .history-list,
+.invitation-list { gap: 10px; }
+.stats-grid { gap: 10px; margin-block-end: 10px; }
+.stat-card { padding: 13px; }
+.stat-value { font-size: 26px; }
+.total-card { padding: 14px; margin-block-end: 10px; }
+.total-card .total-value { font-size: 26px; }
+.filters, .form-grid { gap: 11px; }
+#modal-form { padding: 16px; gap: 12px; }
+.toast { padding: 11px 16px; border-radius: 14px; font-size: 14px; }
+.setup-card .lead { font-size: 15px; }
+.signin-button { margin-block: 16px; min-height: 42px; }
+.progress { height: 8px; }
+.report-table { font-size: 13px; }
