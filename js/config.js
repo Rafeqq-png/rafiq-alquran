@@ -11,6 +11,6 @@
  * network calls, so it can never display fake or demo student data.
  */
 window.RAFIQ_CONFIG = {
-  GOOGLE_CLIENT_ID: '', // e.g. '1234567890-abcdef.apps.googleusercontent.com'
-  API_URL: ''           // e.g. 'https://script.google.com/macros/s/AKfyc.../exec'
+  GOOGLE_CLIENT_ID: '471580179380-rviulj32fu0e6smaqm5th2vdiq1vp8nq.apps.googleusercontent.com', // e.g. '1234567890-abcdef.apps.googleusercontent.com'
+  API_URL: 'https://script.google.com/macros/s/AKfycbzH74W_HrPbJVUjZ8jRGaHA5KCJpHs7-h0GB26xNUKI1nDx8xAxcQnXpQ0zmwqKeLQ/exec' // e.g. 'https://script.google.com/macros/s/AKfyc.../exec'
 };
