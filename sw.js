@@ -2,9 +2,10 @@
  * Service worker: caches ONLY the static app shell so the PWA opens fast
  * and installs on Android/iOS. It must NEVER cache API responses — student
  * data and ID tokens always go straight to the network and are never stored
- * on the device by this worker.
+ * on the device by this worker. (The app itself keeps a teacher-scoped
+ * read cache in localStorage for instant render; see js/data-cache.js.)
  */
-const CACHE_NAME = 'rafiq-alquran-shell-v11';
+const CACHE_NAME = 'rafiq-alquran-shell-v13';
 const APP_SHELL = [
   './',
   './index.html',
@@ -14,6 +15,7 @@ const APP_SHELL = [
   './js/i18n.js',
   './js/invitation-logic.js',
   './js/progress-logic.js',
+  './js/data-cache.js',
   './js/app.js',
   './manifest.webmanifest',
   './icons/icon.svg',
