@@ -11,10 +11,12 @@
  * An invitation token from the URL is kept in sessionStorage
  * only until accepted, stripped from the address bar immediately, and never
  * stored long-term. The role shown here is display-only; the server
- * re-checks it. Read payloads (dashboard/list/profile) are cached on the
- * device for instant render + background refresh (js/data-cache.js),
- * scoped per teacher and wiped on sign-out/mutation; the service worker
- * itself still never caches API traffic or student data.
+ * re-checks it. One bundled appBootstrap response (teacher, dashboard,
+ * students, teachers, all profiles, activity) is cached on the device
+ * (js/data-cache.js, teacher-scoped) so navigation renders instantly;
+ * a background version check picks up other teachers' writes, and the
+ * cache is wiped on sign-out. The service worker itself still never
+ * caches API traffic or student data.
  * All user-visible strings come from js/i18n.js; server errors are
  * translated by their stable error code.
  */
@@ -34,6 +36,12 @@
   // auto-select) is stored — never the ID token or any credential.
   var REMEMBER_STORAGE_KEY = 'rafiq-remembered-email';
   var SESSION_STORAGE_KEY = 'rafiq-session-token';
+  // Last teacher id (not a secret): lets resume find that teacher's
+  // cached bundle version before the exchange response identifies them.
+  var LAST_TEACHER_STORAGE_KEY = 'rafiq-last-teacher-id';
+  var BUNDLE_SYNC_MS = 45000; // background version check interval
+  var BUNDLE_FORCE_MS = 5 * 60 * 1000; // full refresh at least this often
+  var BUNDLE_CHECK_THROTTLE_MS = 15000;
 
   function storedLanguage() {
     try {
@@ -61,7 +69,15 @@
     studentsById: {},
     lastReadRetry: null, // function to re-run after a failed read
     loadingCount: 0,
-    readSeq: { dashboard: 0, students: 0 }
+    readSeq: { dashboard: 0, students: 0 },
+    bundle: null,        // last appBootstrap payload (expanded)
+    bundleVersion: null, // server data version the bundle matches
+    bundleAt: 0,         // when the bundle was fully fetched
+    bundleCheckedAt: 0,  // last successful version check
+    bundleDirty: false,  // a local mutation happened since the bundle
+    bundleGeneration: 0, // bumped per local mutation (sync race guard)
+    syncTimer: null,
+    syncListenersBound: false
   };
 
   var t = I18n.createTranslator(state.lang);
@@ -303,38 +319,227 @@
     $('menu-btn').setAttribute('aria-expanded', open ? 'true' : 'false');
   }
 
-  // ---------- Read cache (stale-while-revalidate) ----------
+  // ---------- Bundled bootstrap cache + background version sync ----------
+  // One appBootstrap call returns teacher + dashboard + students +
+  // teachers + every profile + activity. It is cached teacher-scoped on
+  // the device; navigation renders from it synchronously (no network,
+  // no loading state), while a background check every BUNDLE_SYNC_MS
+  // (and on tab-visible/focus) sends the bundle version: the server
+  // answers {unchanged:true} cheaply, or a fresh bundle when any teacher
+  // wrote since. A full refresh is forced every BUNDLE_FORCE_MS so even
+  // direct sheet edits are eventually picked up.
   function cacheScope() {
     return state.me && state.me.teacherId ? String(state.me.teacherId) : null;
   }
-  function cachedRead(action, payload, render) {
-    var key = dataCache.keyFor(action, payload);
-    var hasCached = !!dataCache.get(cacheScope(), key);
-    return dataCache.fetchSWR(cacheScope(), key,
-      // Background refresh must never cover/block the cached screen.
-      function () { return api(action, payload, { background: hasCached }); },
-      { onCached: function (entry) { render(entry.data); },
-        onFresh: function (data) { render(data); } });
+  function bundleKey() { return dataCache.keyFor('appBootstrap', {}); }
+  function lastTeacherId() {
+    try { return window.localStorage.getItem(LAST_TEACHER_STORAGE_KEY); }
+    catch (e) { return null; }
   }
-  // Warm the next likely screens while idle, so taps render instantly.
-  // Sequential + capped: Apps Script executions are the scarce resource.
-  function idle(fn) {
-    if (window.requestIdleCallback) window.requestIdleCallback(fn, { timeout: 3000 });
-    else setTimeout(fn, 800);
+  function rememberTeacherId(id) {
+    try {
+      if (id) window.localStorage.setItem(LAST_TEACHER_STORAGE_KEY, String(id));
+      else window.localStorage.removeItem(LAST_TEACHER_STORAGE_KEY);
+    } catch (e) { /* ignore */ }
   }
-  function prefetch(action, payload) {
-    if (!cacheScope()) return Promise.resolve();
-    return cachedRead(action, payload, function () {}).catch(function () {});
-  }
-  function prefetchProfiles(students) {
-    var ids = (students || []).slice(0, 5).map(function (s) { return s.studentId; });
-    idle(function () {
-      ids.reduce(function (chain, id) {
-        return chain.then(function () {
-          return prefetch('getStudent', { studentId: id });
-        });
-      }, Promise.resolve());
+  // Server sends needs-follow-up / profile students as IDs to keep the
+  // payload lean; expand them from the students array for the renderers.
+  function expandBundle(data) {
+    var byId = {};
+    (data.students || []).forEach(function (st) {
+      byId[st.studentId] = st;
+      state.studentsById[st.studentId] = st;
     });
+    if (data.dashboard) {
+      data.dashboard.needsFollowUpStudents =
+        (data.dashboard.needsFollowUpStudentIds || [])
+          .map(function (id) { return byId[id]; }).filter(Boolean);
+    }
+    Object.keys(data.profiles || {}).forEach(function (id) {
+      data.profiles[id].student = byId[id];
+    });
+    return data;
+  }
+  function applyBundle(data, opts) {
+    opts = opts || {};
+    if (!data || !state.me) return false;
+    if (data.teacher) {
+      state.me = data.teacher;
+      rememberTeacherId(data.teacher.teacherId);
+      updateCurrentUserLabel();
+    }
+    if (data.unchanged) {
+      state.bundleVersion = data.version;
+      state.bundleCheckedAt = Date.now();
+      return false;
+    }
+    state.bundle = data;
+    state.bundleVersion = data.version;
+    state.bundleDirty = false;
+    state.bundleAt = Date.now();
+    state.bundleCheckedAt = state.bundleAt;
+    state.teachers = data.teachers || [];
+    // Persist BEFORE expanding (storage gets the lean ID form; the
+    // in-memory entry is expanded below and re-expands idempotently).
+    dataCache.set(cacheScope(), bundleKey(), data);
+    expandBundle(data);
+    updateTeacherOptions();
+    if (opts.rerender) rerenderBundleView();
+    return true;
+  }
+  function loadCachedBundle() {
+    if (state.bundle) return true;
+    if (!cacheScope()) return false;
+    var entry = dataCache.get(cacheScope(), bundleKey());
+    if (!entry || !entry.data || entry.data.unchanged) return false;
+    if (entry.data.teacher &&
+        entry.data.teacher.teacherId !== state.me.teacherId) return false;
+    var freshMe = state.me; // cached teacher may lag a role/language change
+    applyBundle(entry.data, {});
+    state.me = freshMe;
+    state.bundleAt = entry.at; // real age, so the force-refresh clock is honest
+    state.bundleCheckedAt = 0; // not yet verified against the server
+    return true;
+  }
+  function clearBundleState() {
+    state.bundle = null;
+    state.bundleVersion = null;
+    state.bundleAt = 0;
+    state.bundleCheckedAt = 0;
+    state.bundleDirty = false;
+  }
+  var bundleSyncPromise = null;
+  function syncBundle(opts) {
+    opts = opts || {};
+    if (!state.me) return Promise.resolve(false);
+    if (bundleSyncPromise) return bundleSyncPromise;
+    var now = Date.now();
+    if (!opts.force && state.bundle && !state.bundleDirty &&
+        now - state.bundleCheckedAt < BUNDLE_CHECK_THROTTLE_MS) {
+      return Promise.resolve(false);
+    }
+    var scope = cacheScope();
+    var generation = state.bundleGeneration;
+    var known = (!opts.force && state.bundle && !state.bundleDirty &&
+      state.bundleVersion && now - state.bundleAt < BUNDLE_FORCE_MS)
+      ? state.bundleVersion : null;
+    var promise = api('appBootstrap', { knownVersion: known },
+      { background: !!state.bundle }).then(function (data) {
+        if (bundleSyncPromise === promise) bundleSyncPromise = null;
+        // Signed out / account switched while in flight: never resurrect.
+        if (!state.me || cacheScope() !== scope) return false;
+        // A local mutation landed while this sync was in flight: its
+        // response may predate the write, so discard and refetch fresh
+        // instead of clearing the dirty flag with stale data.
+        if (generation !== state.bundleGeneration) {
+          return syncBundle({ force: true, rerender: opts.rerender });
+        }
+        return applyBundle(data, { rerender: !!opts.rerender });
+      }, function (err) {
+        if (bundleSyncPromise === promise) bundleSyncPromise = null;
+        throw err;
+      });
+    bundleSyncPromise = promise;
+    return promise;
+  }
+  function maybeSyncBundle() {
+    if (state.me && document.visibilityState !== 'hidden') {
+      syncBundle({ rerender: true }).catch(function () {
+        /* stale bundle stays on screen; next check retries */
+      });
+    }
+  }
+  function startBackgroundSync() {
+    if (!state.syncListenersBound) {
+      state.syncListenersBound = true;
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible') maybeSyncBundle();
+      });
+      window.addEventListener('focus', maybeSyncBundle);
+    }
+    if (!state.syncTimer) {
+      state.syncTimer = setInterval(maybeSyncBundle, BUNDLE_SYNC_MS);
+    }
+  }
+  function stopBackgroundSync() {
+    if (state.syncTimer) clearInterval(state.syncTimer);
+    state.syncTimer = null;
+  }
+  // Re-render the visible main view from a freshly synced bundle. Skips
+  // while a modal form is open so typed data is never disturbed; the
+  // updated bundle applies on the next navigation.
+  function rerenderBundleView() {
+    if (!state.bundle || $('app').hidden) return;
+    var dialog = $('modal');
+    if (dialog && dialog.open) return;
+    // Never wipe a half-typed quick search / settings form either.
+    var active = document.activeElement;
+    if (active && (active.id === 'quick-search-input' ||
+        (state.currentView === 'settings' &&
+         $('settings-content').contains(active)))) return;
+    if (state.currentView === 'dashboard') {
+      renderDashboard(state.bundle.dashboard);
+    } else if (state.currentView === 'students') {
+      loadStudents();
+    } else if (state.currentView === 'student-profile' &&
+        state.currentStudentId &&
+        state.bundle.profiles[state.currentStudentId]) {
+      state.currentProfile = state.bundle.profiles[state.currentStudentId];
+      renderProfile(state.currentProfile);
+    } else if (state.currentView === 'teachers') {
+      renderTeachers(state.bundle.teachers);
+    } else if (state.currentView === 'activity') {
+      renderActivity(state.bundle.activity);
+    } else if (state.currentView === 'settings' && state.bundle.settings) {
+      renderSettings(state.bundle.settings);
+    }
+  }
+  // Navigation gate: clean bundle = instant render + background check;
+  // missing/dirty bundle = one bootstrap call, then everything is local.
+  async function ensureBundle() {
+    loadCachedBundle();
+    if (state.bundle && !state.bundleDirty) {
+      maybeSyncBundle();
+      return true;
+    }
+    await syncBundle({ force: state.bundleDirty });
+    return !!state.bundle;
+  }
+  // Client-side equivalent of listStudents filtering over the bundle
+  // (which holds ALL students, archived included).
+  function filterStudentsClient(payload) {
+    var search = (payload.search || '').toLowerCase();
+    var list = (state.bundle.students || []).filter(function (st) {
+      if (search &&
+          st.fullName.toLowerCase().indexOf(search) === -1 &&
+          st.studentId.toLowerCase().indexOf(search) === -1) return false;
+      if (payload.teacherId &&
+          (st.followingTeacherIds || []).indexOf(payload.teacherId) === -1) {
+        return false;
+      }
+      if (payload.status ? st.status !== payload.status
+          : st.status === 'archived') return false;
+      if (payload.staleOnly && !st.needsFollowUp) return false;
+      return true;
+    });
+    if (payload.sort === 'name_desc') {
+      list.sort(function (a, b) {
+        return String(b.fullName).localeCompare(String(a.fullName), 'ar');
+      });
+    } else if (payload.sort === 'recent') {
+      list.sort(function (a, b) {
+        return String(b.lastActivityAt).localeCompare(String(a.lastActivityAt));
+      });
+    } else if (payload.sort === 'oldest_update') {
+      list.sort(function (a, b) {
+        return String(a.lastActivityAt).localeCompare(String(b.lastActivityAt));
+      });
+    } else {
+      list.sort(function (a, b) {
+        return String(a.fullName).localeCompare(String(b.fullName), 'ar');
+      });
+    }
+    return list;
   }
 
   // ---------- API ----------
@@ -376,7 +581,9 @@
       if (!data.ok) {
         var code = (data.error && data.error.code) || 'SERVER_ERROR';
         if (code === 'ACCOUNT_DISABLED' || code === 'NOT_INVITED' ||
-            code === 'IDENTITY_MISMATCH') dataCache.clear();
+            code === 'IDENTITY_MISMATCH') {
+          dataCache.clear(); clearBundleState(); stopBackgroundSync();
+        }
         if ((code === 'UNAUTHENTICATED' || code === 'TOKEN_EXPIRED') &&
             !opts.retried && action !== 'createRememberSession') {
           // Session rejected but a fresh ID token is in memory: retry with it.
@@ -394,8 +601,15 @@
         if (code === 'UNAUTHENTICATED' || code === 'TOKEN_EXPIRED') handleSessionExpired();
         throw ApiError(code);
       }
-      // Any successful write may change dashboard/list/profile payloads.
-      if (dataCache.invalidates(action)) dataCache.clear(); // all teacher scopes
+      // Any successful write changes the bundle: drop the persisted copy
+      // and mark the in-memory bundle dirty, so the next navigation (or
+      // the background sync) refetches it in ONE bootstrap call instead
+      // of rendering stale totals.
+      if (dataCache.invalidates(action)) {
+        dataCache.clear(); // all teacher scopes
+        state.bundleDirty = true;
+        state.bundleGeneration++;
+      }
       return data.data;
     } catch (err) {
       if (err && err.code) throw err;
@@ -482,10 +696,22 @@
     if (!token || state.inviteToken) return false;
     state.sessionToken = token;
     try {
-      var res = await api('exchangeRememberSession', {});
+      // Resume + full app data in ONE execution. knownVersion comes from
+      // the last teacher's cached bundle; if the server says unchanged
+      // and that cache is really this teacher's, no data is re-sent.
+      var known = null;
+      var lastId = lastTeacherId();
+      if (lastId) {
+        var entry = dataCache.get(lastId, bundleKey());
+        if (entry && entry.data && entry.data.version) {
+          known = entry.data.version;
+        }
+      }
+      var res = await api('exchangeRememberSession',
+        { includeBootstrap: true, knownVersion: known });
       storeSessionToken(res.sessionToken); // rotated; old token revoked
       state.me = res.teacher;
-      await enterApp();
+      await enterApp(res.bootstrap);
       return true;
     } catch (err) {
       if (err.code === 'UNAUTHENTICATED' || err.code === 'ACCOUNT_DISABLED') {
@@ -603,8 +829,12 @@
         state.me = accepted.teacher;
         toast(t('inviteAccepted'));
       } else {
-        var me = await api('me', {});
-        state.me = me.teacher;
+        // One call for identity + all app data (replaces 'me' + dashboard
+        // + list + teachers + profile prefetch round-trips).
+        var bundleData = await api('appBootstrap', {});
+        state.me = bundleData.teacher;
+        await enterApp(bundleData);
+        return;
       }
       await enterApp();
     } catch (err) {
@@ -612,10 +842,10 @@
       // fall back to a normal sign-in check before showing an error.
       if (err.code === 'INVITATION_ALREADY_ACCEPTED' && state.idToken) {
         try {
-          var meAgain = await api('me', {});
+          var bundleAgain = await api('appBootstrap', {});
           clearInviteToken();
-          state.me = meAgain.teacher;
-          await enterApp();
+          state.me = bundleAgain.teacher;
+          await enterApp(bundleAgain);
           return;
         } catch (e2) { /* show the invitation error below */ }
       }
@@ -662,6 +892,8 @@
   function handleSessionExpired() {
     state.idToken = null;
     state.me = null;
+    clearBundleState();
+    stopBackgroundSync();
   }
 
   function signOut() {
@@ -674,7 +906,10 @@
       state.sessionToken = null;
     }
     forgetRememberedLogin();
+    rememberTeacherId(null);
     dataCache.clear(); // student data must not outlive the session
+    clearBundleState();
+    stopBackgroundSync();
     if (window.google && window.google.accounts) {
       window.google.accounts.id.disableAutoSelect();
     }
@@ -684,15 +919,13 @@
     showSignIn(t('signedOut'));
   }
 
-  async function enterApp() {
+  async function enterApp(preloadedBundle) {
     // Successful sign-in (normal, invitation, or bootstrap): remember
     // only the email hint so refresh/reopen auto-signs-in via One Tap.
     if (state.me) rememberLogin(state.me.email);
-    if (state.idToken && !state.sessionToken) {
-      try {
-        var issued = await api('createRememberSession', {});
-        storeSessionToken(issued.sessionToken);
-      } catch (e) { /* sign-in still works; refresh will ask again */ }
+    if (state.bundle && state.me &&
+        state.bundle.teacher.teacherId !== state.me.teacherId) {
+      clearBundleState(); // account switch: never show the old bundle
     }
     // Account language wins over the device choice.
     if (state.me && I18n.isSupported(state.me.preferredLanguage) &&
@@ -708,19 +941,49 @@
     $('invite-teacher-btn').hidden = !isAdmin;
     updateCurrentUserLabel();
     showView('dashboard');
-    loadDashboard(); // instant from cache when available
-    // Teacher filter options + student list are not needed for first
-    // paint; loading them immediately only competes with the dashboard
-    // Apps Script execution. Warm them while idle instead.
-    idle(function () {
-      refreshTeacherOptions();
-      prefetch('listStudents', defaultStudentPayload())
-        .then(function () {
-          var entry = dataCache.get(cacheScope(),
-            dataCache.keyFor('listStudents', defaultStudentPayload()));
-          if (entry) prefetchProfiles(entry.data.students);
-        });
-    });
+    // Paint instantly from the preloaded/cached bundle when we have one;
+    // otherwise ONE bootstrap call fills every screen at once.
+    var haveBundle = false;
+    if (preloadedBundle && !preloadedBundle.unchanged) {
+      applyBundle(preloadedBundle, {});
+      haveBundle = !!state.bundle;
+    } else {
+      haveBundle = loadCachedBundle();
+      if (preloadedBundle && preloadedBundle.unchanged) {
+        if (haveBundle &&
+            state.bundle.teacher.teacherId === state.me.teacherId) {
+          applyBundle(preloadedBundle, {}); // version confirmed current
+        } else {
+          haveBundle = false; // unchanged, but not our cache: fetch full
+        }
+      }
+    }
+    if (haveBundle && state.bundle && !state.bundleDirty) {
+      renderDashboard(state.bundle.dashboard);
+      syncBundle({ rerender: true }).catch(function () {});
+    } else {
+      if (!state.bundle) {
+        $('dashboard-content').innerHTML = '<p class="empty-state">' +
+          escapeHtml(t('loadingDashboard')) + '</p>';
+      }
+      try {
+        await syncBundle({ force: true });
+        if (state.bundle) renderDashboard(state.bundle.dashboard);
+      } catch (err) {
+        showGlobalError(err.message, function () { enterApp(); });
+      }
+    }
+    startBackgroundSync();
+    // Issue the remember-session in the background: the dashboard is
+    // already painted, and sign-in must not wait on a second execution.
+    if (state.idToken && !state.sessionToken) {
+      var teacherId = state.me.teacherId;
+      api('createRememberSession', {}).then(function (issued) {
+        if (state.me && state.me.teacherId === teacherId) {
+          storeSessionToken(issued.sessionToken);
+        }
+      }).catch(function () { /* refresh will ask again */ });
+    }
   }
 
   // ---------- Navigation ----------
@@ -944,18 +1207,23 @@
   }
   async function loadDashboard() {
     var seq = ++state.readSeq.dashboard;
-    var container = $('dashboard-content');
-    if (!dataCache.get(cacheScope(), dataCache.keyFor('dashboard', {}))) {
-      container.innerHTML = '<p class="empty-state">' +
+    loadCachedBundle();
+    if (state.bundle && !state.bundleDirty) {
+      renderDashboard(state.bundle.dashboard); // instant, no network
+      maybeSyncBundle();
+      return;
+    }
+    if (!state.bundle) {
+      $('dashboard-content').innerHTML = '<p class="empty-state">' +
         escapeHtml(t('loadingDashboard')) + '</p>';
     }
     try {
-      var result = await cachedRead('dashboard', {}, function (data) {
-        if (seq === state.readSeq.dashboard) renderDashboard(data);
-      });
-      if (result.refreshError) showGlobalError(result.refreshError.message, loadDashboard);
+      await ensureBundle();
+      if (seq === state.readSeq.dashboard) {
+        renderDashboard(state.bundle.dashboard);
+      }
     } catch (err) {
-      container.innerHTML = '';
+      if (!state.bundle) $('dashboard-content').innerHTML = '';
       showGlobalError(err.message, loadDashboard);
     }
   }
@@ -966,23 +1234,16 @@
   }
 
   // ---------- Students list ----------
-  var teacherOptionsLoaded = false;
-  async function refreshTeacherOptions() {
-    try {
-      var data = await api('listTeachers', {}, { background: true });
-      teacherOptionsLoaded = true;
-      state.teachers = data.teachers;
-      var select = $('filter-teacher');
-      var current = select.value;
-      select.innerHTML = '<option value="">' + escapeHtml(t('allTeachers')) + '</option>' +
-        state.teachers.map(function (teacher) {
-          return '<option value="' + escapeHtml(teacher.teacherId) + '">' +
-            escapeHtml(teacher.fullName) + '</option>';
-        }).join('');
-      select.value = current;
-    } catch (err) {
-      state.teachers = []; // non-fatal: filters just stay empty
-    }
+  function updateTeacherOptions() {
+    var select = $('filter-teacher');
+    if (!select) return;
+    var current = select.value;
+    select.innerHTML = '<option value="">' + escapeHtml(t('allTeachers')) +
+      '</option>' + state.teachers.map(function (teacher) {
+        return '<option value="' + escapeHtml(teacher.teacherId) + '">' +
+          escapeHtml(teacher.fullName) + '</option>';
+      }).join('');
+    select.value = current;
   }
 
   function renderStudents(data) {
@@ -996,7 +1257,6 @@
       escapeHtml(t('resultsCount', { count: fmtNum(data.students.length) })) + '</p>' +
       '<ul class="student-list">' + data.students.map(studentCardHtml).join('') + '</ul>';
     bindStudentCards(container);
-    prefetchProfiles(data.students);
   }
 
   function defaultStudentPayload() {
@@ -1005,8 +1265,6 @@
   }
   async function loadStudents() {
     var seq = ++state.readSeq.students;
-    var container = $('students-content');
-    if (!teacherOptionsLoaded) refreshTeacherOptions();
     var payload = {
       search: $('filter-search').value.trim(),
       teacherId: $('filter-teacher').value,
@@ -1016,17 +1274,25 @@
       staleOnly: state.studentFilterChip === 'stale' ||
         $('filter-stale').checked
     };
-    if (!dataCache.get(cacheScope(), dataCache.keyFor('listStudents', payload))) {
-      container.innerHTML = '<p class="empty-state">' +
+    loadCachedBundle();
+    if (state.bundle && !state.bundleDirty) {
+      // Instant client-side filter/sort over the bundle; typing in the
+      // search box never waits on Apps Script again.
+      renderStudents({ students: filterStudentsClient(payload) });
+      maybeSyncBundle();
+      return;
+    }
+    if (!state.bundle) {
+      $('students-content').innerHTML = '<p class="empty-state">' +
         escapeHtml(t('loadingStudents')) + '</p>';
     }
     try {
-      var result = await cachedRead('listStudents', payload, function (data) {
-        if (seq === state.readSeq.students) renderStudents(data);
-      });
-      if (result.refreshError) showGlobalError(result.refreshError.message, loadStudents);
+      await ensureBundle();
+      if (seq === state.readSeq.students) {
+        renderStudents({ students: filterStudentsClient(payload) });
+      }
     } catch (err) {
-      container.innerHTML = '';
+      if (!state.bundle) $('students-content').innerHTML = '';
       showGlobalError(err.message, loadStudents);
     }
   }
@@ -1035,27 +1301,31 @@
   async function openStudentProfile(studentId) {
     state.currentStudentId = studentId;
     showView('student-profile');
-    var container = $('profile-content');
-    var payload = { studentId: studentId };
-    if (!dataCache.get(cacheScope(), dataCache.keyFor('getStudent', payload))) {
-      container.innerHTML = '<p class="empty-state">' +
+    loadCachedBundle();
+    if (state.bundle && !state.bundleDirty &&
+        state.bundle.profiles[studentId]) {
+      state.currentProfile = state.bundle.profiles[studentId];
+      renderProfile(state.currentProfile); // instant, no network
+      maybeSyncBundle();
+      return;
+    }
+    if (!state.bundle) {
+      $('profile-content').innerHTML = '<p class="empty-state">' +
         escapeHtml(t('loadingProfile')) + '</p>';
     }
     try {
-      var result = await cachedRead('getStudent', payload, function (data) {
-        // Ignore a late refresh if the user already opened another student.
-        if (state.currentStudentId !== studentId) return;
-        state.currentProfile = data;
-        renderProfile(data);
-      });
-      if (result.refreshError && state.currentStudentId === studentId) {
-        showGlobalError(result.refreshError.message,
-          function () { openStudentProfile(studentId); });
-      }
+      await ensureBundle();
+      if (state.currentStudentId !== studentId) return;
+      var profile = state.bundle.profiles[studentId];
+      if (!profile) throw ApiError('NOT_FOUND');
+      state.currentProfile = profile;
+      renderProfile(profile);
     } catch (err) {
       if (state.currentStudentId !== studentId) return;
-      container.innerHTML = '';
-      showGlobalError(err.message, function () { openStudentProfile(studentId); });
+      if (!state.bundle) $('profile-content').innerHTML = '';
+      showGlobalError(err.message, function () {
+        openStudentProfile(studentId);
+      });
     }
   }
 
@@ -1447,12 +1717,11 @@
   }
 
   // ---------- Teachers ----------
-  async function loadTeachers() {
+  function renderTeachers(teachers) {
     var container = $('teachers-content');
-    container.innerHTML = '<p class="empty-state">' + escapeHtml(t('loadingTeachers')) + '</p>';
-    try {
-      var data = await api('listTeachers', {});
-      state.teachers = data.teachers;
+    state.teachers = teachers;
+    var data = { teachers: teachers };
+    {
       var isAdmin = state.me.role === 'admin';
       var joiner = state.lang === 'ar' ? '\u060c ' : ', ';
       container.innerHTML =
@@ -1486,8 +1755,24 @@
           if (teacher) openTeacherForm(teacher);
         });
       });
+    }
+  }
+  async function loadTeachers() {
+    loadCachedBundle();
+    if (state.bundle && !state.bundleDirty) {
+      renderTeachers(state.bundle.teachers); // instant
+      maybeSyncBundle();
+      return;
+    }
+    if (!state.bundle) {
+      $('teachers-content').innerHTML = '<p class="empty-state">' +
+        escapeHtml(t('loadingTeachers')) + '</p>';
+    }
+    try {
+      await ensureBundle();
+      renderTeachers(state.bundle.teachers);
     } catch (err) {
-      container.innerHTML = '';
+      if (!state.bundle) $('teachers-content').innerHTML = '';
       showGlobalError(err.message, loadTeachers);
     }
   }
@@ -1876,17 +2161,10 @@
   }
 
   // ---------- Admin settings ----------
-  async function loadSettings() {
+  function renderSettings(settings) {
     var container = $('settings-content');
-    if (state.me.role !== 'admin') {
-      container.innerHTML = '<p class="muted">' +
-        escapeHtml(t('settingsAdminOnlyNote')) + '</p>';
-      return;
-    }
-    container.innerHTML = '<p class="empty-state">' + escapeHtml(t('loadingSettings')) + '</p>';
-    try {
-      var data = await api('getSettings', {});
-      var s = data.settings;
+    {
+      var s = settings;
       container.innerHTML =
         '<form id="settings-form" class="card form-grid">' +
         '<label>' + escapeHtml(t('followUpDaysLabel')) +
@@ -1917,21 +2195,59 @@
           errorEl.hidden = false;
         }
       });
+    }
+  }
+  async function loadSettings() {
+    var container = $('settings-content');
+    if (state.me.role !== 'admin') {
+      container.innerHTML = '<p class="muted">' +
+        escapeHtml(t('settingsAdminOnlyNote')) + '</p>';
+      return;
+    }
+    loadCachedBundle();
+    if (state.bundle && !state.bundleDirty && state.bundle.settings) {
+      renderSettings(state.bundle.settings); // instant (admin bundle)
+      maybeSyncBundle();
+      return;
+    }
+    if (!state.bundle) {
+      container.innerHTML = '<p class="empty-state">' +
+        escapeHtml(t('loadingSettings')) + '</p>';
+    }
+    try {
+      await ensureBundle();
+      if (state.bundle.settings) renderSettings(state.bundle.settings);
+      else {
+        var data = await api('getSettings', {});
+        renderSettings(data.settings);
+      }
     } catch (err) {
-      container.innerHTML = '';
+      if (!state.bundle) container.innerHTML = '';
       showGlobalError(err.message, loadSettings);
     }
   }
 
   // ---------- Activity ----------
+  function renderActivity(activity) {
+    $('activity-content').innerHTML =
+      '<div class="card">' + activityListHtml(activity) + '</div>';
+  }
   async function loadActivity() {
-    var container = $('activity-content');
-    container.innerHTML = '<p class="empty-state">' + escapeHtml(t('loadingActivity')) + '</p>';
+    loadCachedBundle();
+    if (state.bundle && !state.bundleDirty) {
+      renderActivity(state.bundle.activity); // instant
+      maybeSyncBundle();
+      return;
+    }
+    if (!state.bundle) {
+      $('activity-content').innerHTML = '<p class="empty-state">' +
+        escapeHtml(t('loadingActivity')) + '</p>';
+    }
     try {
-      var data = await api('listActivity', { limit: 100 });
-      container.innerHTML = '<div class="card">' + activityListHtml(data.activity) + '</div>';
+      await ensureBundle();
+      renderActivity(state.bundle.activity);
     } catch (err) {
-      container.innerHTML = '';
+      if (!state.bundle) $('activity-content').innerHTML = '';
       showGlobalError(err.message, loadActivity);
     }
   }
@@ -2336,8 +2652,7 @@
         await api('updateTeacher', payload);
         toast(t('teacherSaved'));
         closeModal();
-        await refreshTeacherOptions();
-        loadTeachers();
+        loadTeachers(); // bundle marked dirty by the mutation: refetched once
       });
   }
 

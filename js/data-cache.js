@@ -1,12 +1,14 @@
 /*
  * Stale-while-revalidate read cache for رفيق القرآن.
  *
- * Purpose: Apps Script + Sheets reads take seconds. The last successful
- * dashboard / student-list / student-profile payload is kept in memory and
- * localStorage so the screen renders instantly, then a network refresh
- * replaces it. Entries are scoped to the signed-in teacher, carry a
- * timestamp, expire after MAX_AGE_MS, and are wiped on sign-out, on a
- * definitive auth rejection, and after every successful mutation.
+ * Purpose: Apps Script + Sheets reads take seconds. The bundled
+ * appBootstrap payload (dashboard + students + teachers + all profiles)
+ * is kept in memory and localStorage so every screen renders instantly,
+ * then a background version check replaces it when another teacher
+ * wrote. Entries are scoped to the signed-in teacher, carry a
+ * timestamp, expire after MAX_AGE_MS, and are wiped on sign-out and on
+ * a definitive auth rejection; a successful mutation drops the
+ * persisted copy and marks the in-memory bundle dirty for refetch.
  *
  * Security: ONLY read payloads already returned to this teacher are stored.
  * Never store ID tokens, session tokens, invitation/bootstrap codes, or
@@ -23,8 +25,11 @@
   var PREFIX = 'rafiq-data-cache-v1:';
   var MAX_AGE_MS = 12 * 60 * 60 * 1000; // render stale up to 12h, then drop
   var FRESH_MS = 10000; // skip network if revalidated <10s ago (nav bounce)
-  var MAX_ENTRIES = 24; // dashboard + list variants + recent profiles
-  var MAX_BYTES = 1500000; // ~1.5MB of JSON, well under localStorage quota
+  var MAX_ENTRIES = 32;
+  // The bundle holds every profile, so allow up to ~4MB persisted
+  // (localStorage quota is typically 5MB+); larger bundles stay
+  // memory-only and are refetched in one call on the next open.
+  var MAX_BYTES = 4000000;
 
   // Mutations after which cached reads may be stale. Language/session
   // actions are deliberately absent: they do not change cached payloads.
