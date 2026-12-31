@@ -4,7 +4,7 @@
  * data and ID tokens always go straight to the network and are never stored
  * on the device by this worker.
  */
-const CACHE_NAME = 'rafiq-alquran-shell-v7';
+const CACHE_NAME = 'rafiq-alquran-shell-v8';
 const APP_SHELL = [
   './',
   './index.html',

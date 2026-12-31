@@ -13,7 +13,7 @@
        progress-bar width; scripts remain same-origin + accounts.google.com. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; img-src 'self' data: https://*.googleusercontent.com; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://accounts.google.com; frame-src https://accounts.google.com; font-src 'self' data:; worker-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="icons/icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -39,7 +39,7 @@
           </select>
         </label>
       </div>
-      <img src="icons/icon.svg" alt="" width="72" height="72">
+      <img class="brand-icon" src="icons/icon-512.png" alt="" width="88" height="88">
       <h1 id="setup-title" data-i18n="appName">رفيق القرآن</h1>
       <p class="lead" data-i18n="setupLead">التطبيق جاهز من ناحية الكود، لكنه لم يُربط بعد بقاعدة البيانات.</p>
       <p><span data-i18n="setupFillConfig">لإكمال الإعداد يجب تعبئة القيم التالية في ملف</span>
@@ -61,7 +61,7 @@
           </select>
         </label>
       </div>
-      <img src="icons/icon.svg" alt="" width="72" height="72">
+      <img class="brand-icon" src="icons/icon-512.png" alt="" width="88" height="88">
       <h1 id="signin-title" data-i18n="appName">رفيق القرآن</h1>
       <div id="invite-notice" class="invite-notice" hidden>
         <h2 data-i18n="inviteWelcomeTitle">دعوة للانضمام كأستاذ</h2>
@@ -94,34 +94,53 @@
   <div id="app" hidden>
     <header class="app-header">
       <div class="header-inner">
+        <button id="menu-btn" type="button" class="menu-btn" aria-haspopup="true"
+          aria-expanded="false" aria-controls="drawer"
+          data-i18n-aria="menuLabel" aria-label="القائمة">☰</button>
         <div class="brand">
-          <img src="icons/icon.svg" alt="" width="40" height="40">
+          <img class="brand-icon" src="icons/icon-192.png" alt="" width="38" height="38">
           <div>
             <strong data-i18n="appName">رفيق القرآن</strong>
             <span id="current-user" class="muted-light"></span>
           </div>
         </div>
-        <div class="header-actions">
-          <label class="lang-label"><span data-i18n="language">اللغة</span>
-            <select class="lang-switcher lang-switcher-light" aria-label="Language / اللغة">
-              <option value="ar">العربية</option>
-              <option value="en">English</option>
-            </select>
-          </label>
-          <button id="install-btn" type="button" class="btn btn-ghost-light" hidden data-i18n="installApp">تثبيت التطبيق</button>
-        <button id="signout-btn" type="button" class="btn btn-ghost-light" data-i18n="signOut">تسجيل الخروج</button>
-        </div>
       </div>
-      <nav class="main-nav" data-i18n-aria="mainNavLabel" aria-label="التنقل الرئيسي">
-        <button type="button" class="nav-tab is-active" data-view="dashboard" data-i18n="navDashboard">لوحة التحكم</button>
+    </header>
+
+    <div id="drawer-scrim" class="drawer-scrim" hidden></div>
+    <aside id="drawer" class="drawer" aria-hidden="true"
+      data-i18n-aria="mainNavLabel" aria-label="التنقل الرئيسي">
+      <div class="drawer-head">
+        <img class="brand-icon" src="icons/icon-192.png" alt="" width="44" height="44">
+        <div>
+          <strong data-i18n="appName">رفيق القرآن</strong>
+          <span id="drawer-user" class="muted"></span>
+        </div>
+        <button id="drawer-close" type="button" class="btn btn-ghost btn-small"
+          data-i18n-aria="close" aria-label="إغلاق">✕</button>
+      </div>
+      <nav class="drawer-nav">
         <button type="button" class="nav-tab" data-view="students" data-i18n="navStudents">الطلاب</button>
-        <button type="button" class="nav-tab" data-view="teachers" data-i18n="navTeachers">الأساتذة</button>
+        <button type="button" class="nav-tab" data-view="dashboard" data-i18n="navDashboard">لوحة المتابعة</button>
+        <button type="button" class="nav-tab" data-view="teachers" data-i18n="navTeachers">المعلمون</button>
         <button type="button" class="nav-tab" data-view="invitations" id="nav-invitations" hidden data-i18n="navInvitations">الدعوات</button>
         <button type="button" class="nav-tab" data-view="reports" data-i18n="navReports">التقارير</button>
-        <button type="button" class="nav-tab" data-view="settings" id="nav-settings" hidden data-i18n="navSettings">الإعدادات</button>
         <button type="button" class="nav-tab" data-view="activity" data-i18n="navActivity">سجل النشاط</button>
+        <button type="button" class="nav-tab" data-view="settings" id="nav-settings" hidden data-i18n="navSettings">الإعدادات</button>
       </nav>
-    </header>
+      <div class="drawer-foot">
+        <label class="lang-label"><span data-i18n="language">اللغة</span>
+          <select class="lang-switcher" aria-label="Language / اللغة">
+            <option value="ar">العربية</option>
+            <option value="en">English</option>
+          </select>
+        </label>
+        <button id="dark-mode-btn" type="button" class="btn" aria-pressed="false"></button>
+        <button id="install-btn" type="button" class="btn" data-i18n="installApp">تثبيت التطبيق</button>
+        <p id="install-hint" class="muted" hidden></p>
+        <button id="signout-btn" type="button" class="btn btn-danger" data-i18n="signOut">تسجيل الخروج</button>
+      </div>
+    </aside>
 
     <main id="main" class="main" tabindex="-1">
       <div id="global-error" class="alert alert-error" role="alert" hidden>
@@ -139,6 +158,11 @@
         <div class="view-head">
           <h2 id="students-title" class="view-title" data-i18n="studentsTitle">الطلاب</h2>
           <button id="add-student-btn" type="button" class="btn btn-primary" data-i18n="addStudent">+ إضافة طالب</button>
+        </div>
+        <div class="filter-chips" role="group" data-i18n-aria="filterStatus" aria-label="الحالة">
+          <button type="button" class="chip is-active" data-filter-chip="all" data-i18n="filterAll">الكل</button>
+          <button type="button" class="chip" data-filter-chip="stale" data-i18n="filterNeedsFollowUp">يحتاج متابعة</button>
+          <button type="button" class="chip" data-filter-chip="archived" data-i18n="filterArchive">الأرشيف</button>
         </div>
         <form id="student-filters" class="filters card" data-i18n-aria="filterSearchLabel" aria-label="بحث وتصفية الطلاب">
           <label><span data-i18n="filterSearchLabel">بحث بالاسم أو الرقم</span>
