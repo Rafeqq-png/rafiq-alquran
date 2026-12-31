@@ -308,10 +308,33 @@
     return state.me && state.me.teacherId ? String(state.me.teacherId) : null;
   }
   function cachedRead(action, payload, render) {
-    return dataCache.fetchSWR(cacheScope(), dataCache.keyFor(action, payload),
-      function () { return api(action, payload); },
+    var key = dataCache.keyFor(action, payload);
+    var hasCached = !!dataCache.get(cacheScope(), key);
+    return dataCache.fetchSWR(cacheScope(), key,
+      // Background refresh must never cover/block the cached screen.
+      function () { return api(action, payload, { background: hasCached }); },
       { onCached: function (entry) { render(entry.data); },
         onFresh: function (data) { render(data); } });
+  }
+  // Warm the next likely screens while idle, so taps render instantly.
+  // Sequential + capped: Apps Script executions are the scarce resource.
+  function idle(fn) {
+    if (window.requestIdleCallback) window.requestIdleCallback(fn, { timeout: 3000 });
+    else setTimeout(fn, 800);
+  }
+  function prefetch(action, payload) {
+    if (!cacheScope()) return Promise.resolve();
+    return cachedRead(action, payload, function () {}).catch(function () {});
+  }
+  function prefetchProfiles(students) {
+    var ids = (students || []).slice(0, 5).map(function (s) { return s.studentId; });
+    idle(function () {
+      ids.reduce(function (chain, id) {
+        return chain.then(function () {
+          return prefetch('getStudent', { studentId: id });
+        });
+      }, Promise.resolve());
+    });
   }
 
   // ---------- API ----------
@@ -326,14 +349,24 @@
    * sent as text/plain (a "simple request"); the server parses it as JSON.
    * The ID token travels in the body and is verified server-side every time.
    */
-  async function api(action, payload, retriedWithSession) {
+  var ID_TOKEN_ONLY_ACTIONS = {
+    createRememberSession: 1, authDiagnostic: 1,
+    bootstrapAdmin: 1, acceptInvitation: 1
+  };
+  async function api(action, payload, opts) {
+    opts = opts || {};
     if (!navigator.onLine) throw ApiError('OFFLINE');
-    setLoading(true);
+    if (!opts.background) setLoading(true);
+    // With a remember-session, don't send the ID token: the server would
+    // otherwise prefer it and pay pure-JS RSA verification on EVERY call.
+    var sendIdToken = !!state.idToken &&
+      (!state.sessionToken || ID_TOKEN_ONLY_ACTIONS[action] || opts.forceIdToken);
     try {
       var response = await fetch(config.API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: action, idToken: state.idToken,
+        body: JSON.stringify({ action: action,
+          idToken: sendIdToken ? state.idToken : null,
           sessionToken: state.sessionToken, payload: payload || {} }),
         redirect: 'follow'
       });
@@ -344,12 +377,19 @@
         var code = (data.error && data.error.code) || 'SERVER_ERROR';
         if (code === 'ACCOUNT_DISABLED' || code === 'NOT_INVITED' ||
             code === 'IDENTITY_MISMATCH') dataCache.clear();
-        // ID token expired in an open page: fall back to session token once.
         if ((code === 'UNAUTHENTICATED' || code === 'TOKEN_EXPIRED') &&
-            state.idToken && state.sessionToken && !retriedWithSession &&
-            action !== 'createRememberSession') {
-          state.idToken = null;
-          return api(action, payload, true);
+            !opts.retried && action !== 'createRememberSession') {
+          // Session rejected but a fresh ID token is in memory: retry with it.
+          if (!sendIdToken && state.idToken) {
+            return api(action, payload,
+              { background: opts.background, forceIdToken: true, retried: true });
+          }
+          // ID token expired in an open page: fall back to session token.
+          if (sendIdToken && state.sessionToken) {
+            state.idToken = null;
+            return api(action, payload,
+              { background: opts.background, retried: true });
+          }
         }
         if (code === 'UNAUTHENTICATED' || code === 'TOKEN_EXPIRED') handleSessionExpired();
         throw ApiError(code);
@@ -361,7 +401,7 @@
       if (err && err.code) throw err;
       throw ApiError('NETWORK_ERROR');
     } finally {
-      setLoading(false);
+      if (!opts.background) setLoading(false);
     }
   }
 
@@ -537,6 +577,10 @@
         renderDiagnostic(diag.diagnostic);
         return;
       }
+      // A fresh Google credential wins over any stored remember-session
+      // (account switch): drop the in-memory session so 'me' verifies
+      // this identity; enterApp then issues a session for it.
+      state.sessionToken = null;
       var bootstrapCodeEl = $('bootstrap-code');
       var bootstrapCode = bootstrapCodeEl ? bootstrapCodeEl.value.trim() : '';
       if (bootstrapCode) {
@@ -665,7 +709,18 @@
     updateCurrentUserLabel();
     showView('dashboard');
     loadDashboard(); // instant from cache when available
-    refreshTeacherOptions(); // filters only; never block first paint
+    // Teacher filter options + student list are not needed for first
+    // paint; loading them immediately only competes with the dashboard
+    // Apps Script execution. Warm them while idle instead.
+    idle(function () {
+      refreshTeacherOptions();
+      prefetch('listStudents', defaultStudentPayload())
+        .then(function () {
+          var entry = dataCache.get(cacheScope(),
+            dataCache.keyFor('listStudents', defaultStudentPayload()));
+          if (entry) prefetchProfiles(entry.data.students);
+        });
+    });
   }
 
   // ---------- Navigation ----------
@@ -911,9 +966,11 @@
   }
 
   // ---------- Students list ----------
+  var teacherOptionsLoaded = false;
   async function refreshTeacherOptions() {
     try {
-      var data = await api('listTeachers', {});
+      var data = await api('listTeachers', {}, { background: true });
+      teacherOptionsLoaded = true;
       state.teachers = data.teachers;
       var select = $('filter-teacher');
       var current = select.value;
@@ -939,11 +996,17 @@
       escapeHtml(t('resultsCount', { count: fmtNum(data.students.length) })) + '</p>' +
       '<ul class="student-list">' + data.students.map(studentCardHtml).join('') + '</ul>';
     bindStudentCards(container);
+    prefetchProfiles(data.students);
   }
 
+  function defaultStudentPayload() {
+    return { search: '', teacherId: '', status: '', sort: 'name_asc',
+      staleOnly: false };
+  }
   async function loadStudents() {
     var seq = ++state.readSeq.students;
     var container = $('students-content');
+    if (!teacherOptionsLoaded) refreshTeacherOptions();
     var payload = {
       search: $('filter-search').value.trim(),
       teacherId: $('filter-teacher').value,
