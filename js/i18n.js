@@ -44,7 +44,7 @@
     ['signedOut', 'تم تسجيل خروجك.', 'You have been signed out.'],
     ['autoSignInTrying', 'جارٍ تسجيل دخولك تلقائياً…', 'Signing you in automatically…'],
     ['autoSignInFallback', 'إذا لم يكتمل تسجيل الدخول التلقائي، استخدم زر Google أدناه.', 'If automatic sign-in does not complete, use the Google button below.'],
-    ['rememberSignInNote', 'سيتذكر هذا الجهاز حسابك لتسجيل الدخول تلقائياً عند التحديث أو إعادة الفتح، حتى تسجّل خروجك. لا يُحفظ أي رمز دخول على الجهاز.', 'This device will remember your account to sign you in automatically on refresh or reopen, until you sign out. No sign-in token is stored on the device.'],
+    ['rememberSignInNote', 'سيتذكر هذا الجهاز حسابك لتسجيل الدخول تلقائياً عند التحديث أو إعادة الفتح، حتى تسجّل خروجك. يُحفظ رمز جلسة آمن لمدة 30 يوماً، ولا تُحفظ كلمة سر أو رمز Google.', 'This device will remember your account to sign you in automatically on refresh or reopen, until you sign out. A secure 30-day session token is stored; no password or Google token is stored.'],
     ['notInvited', 'هذا الحساب غير مدعو إلى التطبيق. تواصل مع المشرف لطلب دعوة.', 'This account has not been invited to the app. Contact the admin to request an invitation.'],
     ['accountDisabled', 'تم تعطيل حسابك. تواصل مع المشرف.', 'Your account has been disabled. Contact the admin.'],
     ['forbidden', 'ليس لديك صلاحية لتنفيذ هذا الإجراء.', 'You do not have permission to perform this action.'],

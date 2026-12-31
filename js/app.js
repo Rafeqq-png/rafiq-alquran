@@ -4,10 +4,10 @@
  * Security model: this code holds NO secrets. The Google ID token lives in
  * memory only (never localStorage), is sent with every API request, and the
  * Apps Script backend verifies it and authorizes the teacher server-side on
- * every call. For remembered sign-in only the teacher's email is stored on
- * the device as a Google login_hint (no token/credential is ever stored);
- * One Tap auto-select then mints a fresh token on refresh/reopen until
- * sign-out, the Google session ends, or site storage is cleared.
+ * every call. Remembered sign-in: after Google sign-in the server issues an
+ * opaque 30-day session token stored in localStorage (sheet holds only its
+ * SHA-256 hash; rotated on each refresh, revoked on sign-out). The Google
+ * ID token itself is NEVER stored. One Tap auto-select is only a fallback.
  * An invitation token from the URL is kept in sessionStorage
  * only until accepted, stripped from the address bar immediately, and never
  * stored long-term. The role shown here is display-only; the server
@@ -29,6 +29,7 @@
   // Remembered sign-in: ONLY the email (a login_hint for Google One Tap
   // auto-select) is stored — never the ID token or any credential.
   var REMEMBER_STORAGE_KEY = 'rafiq-remembered-email';
+  var SESSION_STORAGE_KEY = 'rafiq-session-token';
 
   function storedLanguage() {
     try {
@@ -41,6 +42,7 @@
   var state = {
     lang: storedLanguage(),
     idToken: null,
+    sessionToken: null,
     me: null,            // { teacherId, fullName, email, role, status, preferredLanguage }
     teachers: [],        // for filters / assignment dropdowns
     invitations: [],
@@ -308,14 +310,15 @@
    * sent as text/plain (a "simple request"); the server parses it as JSON.
    * The ID token travels in the body and is verified server-side every time.
    */
-  async function api(action, payload) {
+  async function api(action, payload, retriedWithSession) {
     if (!navigator.onLine) throw ApiError('OFFLINE');
     setLoading(true);
     try {
       var response = await fetch(config.API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: action, idToken: state.idToken, payload: payload || {} }),
+        body: JSON.stringify({ action: action, idToken: state.idToken,
+          sessionToken: state.sessionToken, payload: payload || {} }),
         redirect: 'follow'
       });
       var data = null;
@@ -323,6 +326,13 @@
       if (!data || typeof data.ok !== 'boolean') throw ApiError('BAD_RESPONSE');
       if (!data.ok) {
         var code = (data.error && data.error.code) || 'SERVER_ERROR';
+        // ID token expired in an open page: fall back to session token once.
+        if ((code === 'UNAUTHENTICATED' || code === 'TOKEN_EXPIRED') &&
+            state.idToken && state.sessionToken && !retriedWithSession &&
+            action !== 'createRememberSession') {
+          state.idToken = null;
+          return api(action, payload, true);
+        }
         if (code === 'UNAUTHENTICATED' || code === 'TOKEN_EXPIRED') handleSessionExpired();
         throw ApiError(code);
       }
@@ -394,6 +404,37 @@
     try { window.localStorage.removeItem(REMEMBER_STORAGE_KEY); }
     catch (e) { /* ignore */ }
   }
+  function storedSessionToken() {
+    try {
+      var v = window.localStorage.getItem(SESSION_STORAGE_KEY);
+      return v && /^[A-Za-z0-9-]{8,64}\.[a-f0-9]{64}$/.test(v) ? v : null;
+    } catch (e) { return null; }
+  }
+  function storeSessionToken(token) {
+    state.sessionToken = token || null;
+    try {
+      if (token) window.localStorage.setItem(SESSION_STORAGE_KEY, token);
+      else window.localStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch (e) { /* ignore */ }
+  }
+  async function tryResumeSession() {
+    var token = storedSessionToken();
+    if (!token || state.inviteToken) return false;
+    state.sessionToken = token;
+    try {
+      var res = await api('exchangeRememberSession', {});
+      storeSessionToken(res.sessionToken); // rotated; old token revoked
+      state.me = res.teacher;
+      await enterApp();
+      return true;
+    } catch (err) {
+      if (err.code === 'UNAUTHENTICATED' || err.code === 'ACCOUNT_DISABLED') {
+        storeSessionToken(null); forgetRememberedLogin();
+      }
+      state.sessionToken = storedSessionToken();
+      return false;
+    }
+  }
 
   async function showSignIn(message, keepMessage) {
     state.lastSignInMessage = keepMessage ? message : message;
@@ -411,11 +452,14 @@
     // differ from the remembered one), never after an error/sign-out
     // message, and at most once per page load so a rejected credential
     // cannot loop. The Google button below is always the fallback.
+    if (!message && !state.inviteToken && !state.autoSignInAttempted) {
+      state.autoSignInAttempted = true;
+      if (await tryResumeSession()) return;
+    }
     var hint = rememberedEmail();
     var diagToggle = $('diagnostic-mode');
     var bootstrapCodeEl = $('bootstrap-code');
     var canAutoSignIn = !!hint && !state.inviteToken && !message &&
-      !state.autoSignInAttempted &&
       !(diagToggle && diagToggle.checked) &&
       !(bootstrapCodeEl && bootstrapCodeEl.value.trim());
     try {
@@ -435,7 +479,6 @@
         locale: state.lang, width: 280
       });
       if (canAutoSignIn) {
-        state.autoSignInAttempted = true;
         if (statusEl) {
           statusEl.textContent = t('autoSignInTrying');
           statusEl.hidden = false;
@@ -523,7 +566,7 @@
       // block remembered sign-in until the next manual sign-in.
       if (err.code === 'NOT_INVITED' || err.code === 'INVITATION_REQUIRED' ||
           err.code === 'ACCOUNT_DISABLED' || err.code === 'IDENTITY_MISMATCH') {
-        forgetRememberedLogin();
+        forgetRememberedLogin(); storeSessionToken(null);
       }
       state.idToken = null;
       state.me = null;
@@ -558,7 +601,14 @@
   }
 
   function signOut() {
-    // Explicit sign-out ends remembered sign-in on this device.
+    // Explicit sign-out revokes the server session + ends remembered sign-in.
+    var token = state.sessionToken || storedSessionToken();
+    storeSessionToken(null);
+    if (token) {
+      state.sessionToken = token;
+      api('revokeRememberSession', {}).catch(function () {});
+      state.sessionToken = null;
+    }
     forgetRememberedLogin();
     if (window.google && window.google.accounts) {
       window.google.accounts.id.disableAutoSelect();
@@ -573,6 +623,12 @@
     // Successful sign-in (normal, invitation, or bootstrap): remember
     // only the email hint so refresh/reopen auto-signs-in via One Tap.
     if (state.me) rememberLogin(state.me.email);
+    if (state.idToken && !state.sessionToken) {
+      try {
+        var issued = await api('createRememberSession', {});
+        storeSessionToken(issued.sessionToken);
+      } catch (e) { /* sign-in still works; refresh will ask again */ }
+    }
     // Account language wins over the device choice.
     if (state.me && I18n.isSupported(state.me.preferredLanguage) &&
         state.me.preferredLanguage !== state.lang) {
