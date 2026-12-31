@@ -1,0 +1,40 @@
+name: Deploy PWA to GitHub Pages
+
+# Free GitHub Pages hosting for the frontend ONLY. Student data never
+# touches GitHub: it lives in the private Google Sheet behind Apps Script.
+# Manual only until Khaled explicitly approves publishing the app.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      # Frontend-only repo: the repo root IS the site. Guard against
+      # forbidden paths ever being committed here.
+      - name: Guard frontend-only tree
+        run: |
+          for f in apps-script tests docs README.md package.json scripts; do
+            if [ -e "$f" ]; then echo "FORBIDDEN: $f"; exit 1; fi
+          done
+          mkdir -p dist-pages
+          cp -r index.html manifest.webmanifest sw.js .nojekyll css js icons dist-pages/
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist-pages
+      - id: deployment
+        uses: actions/deploy-pages@v4
