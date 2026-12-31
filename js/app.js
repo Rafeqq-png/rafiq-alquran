@@ -11,7 +11,10 @@
  * An invitation token from the URL is kept in sessionStorage
  * only until accepted, stripped from the address bar immediately, and never
  * stored long-term. The role shown here is display-only; the server
- * re-checks it. No student data is cached on the device (see sw.js).
+ * re-checks it. Read payloads (dashboard/list/profile) are cached on the
+ * device for instant render + background refresh (js/data-cache.js),
+ * scoped per teacher and wiped on sign-out/mutation; the service worker
+ * itself still never caches API traffic or student data.
  * All user-visible strings come from js/i18n.js; server errors are
  * translated by their stable error code.
  */
@@ -23,6 +26,7 @@
   var I18n = window.I18n;
   var Inv = window.InvitationLogic;
   var Progress = window.ProgressLogic;
+  var dataCache = window.DataCache.createCache(window.localStorage);
 
   var LANG_STORAGE_KEY = 'rafiq-lang';
   var INVITE_STORAGE_KEY = 'rafiq-invite-token';
@@ -56,7 +60,8 @@
     studentFilterChip: 'all',
     studentsById: {},
     lastReadRetry: null, // function to re-run after a failed read
-    loadingCount: 0
+    loadingCount: 0,
+    readSeq: { dashboard: 0, students: 0 }
   };
 
   var t = I18n.createTranslator(state.lang);
@@ -298,6 +303,17 @@
     $('menu-btn').setAttribute('aria-expanded', open ? 'true' : 'false');
   }
 
+  // ---------- Read cache (stale-while-revalidate) ----------
+  function cacheScope() {
+    return state.me && state.me.teacherId ? String(state.me.teacherId) : null;
+  }
+  function cachedRead(action, payload, render) {
+    return dataCache.fetchSWR(cacheScope(), dataCache.keyFor(action, payload),
+      function () { return api(action, payload); },
+      { onCached: function (entry) { render(entry.data); },
+        onFresh: function (data) { render(data); } });
+  }
+
   // ---------- API ----------
   function ApiError(code) {
     var err = new Error(errorMessageForCode(code));
@@ -326,6 +342,8 @@
       if (!data || typeof data.ok !== 'boolean') throw ApiError('BAD_RESPONSE');
       if (!data.ok) {
         var code = (data.error && data.error.code) || 'SERVER_ERROR';
+        if (code === 'ACCOUNT_DISABLED' || code === 'NOT_INVITED' ||
+            code === 'IDENTITY_MISMATCH') dataCache.clear();
         // ID token expired in an open page: fall back to session token once.
         if ((code === 'UNAUTHENTICATED' || code === 'TOKEN_EXPIRED') &&
             state.idToken && state.sessionToken && !retriedWithSession &&
@@ -336,6 +354,8 @@
         if (code === 'UNAUTHENTICATED' || code === 'TOKEN_EXPIRED') handleSessionExpired();
         throw ApiError(code);
       }
+      // Any successful write may change dashboard/list/profile payloads.
+      if (dataCache.invalidates(action)) dataCache.clear(); // all teacher scopes
       return data.data;
     } catch (err) {
       if (err && err.code) throw err;
@@ -566,7 +586,7 @@
       // block remembered sign-in until the next manual sign-in.
       if (err.code === 'NOT_INVITED' || err.code === 'INVITATION_REQUIRED' ||
           err.code === 'ACCOUNT_DISABLED' || err.code === 'IDENTITY_MISMATCH') {
-        forgetRememberedLogin(); storeSessionToken(null);
+        forgetRememberedLogin(); storeSessionToken(null); dataCache.clear();
       }
       state.idToken = null;
       state.me = null;
@@ -610,6 +630,7 @@
       state.sessionToken = null;
     }
     forgetRememberedLogin();
+    dataCache.clear(); // student data must not outlive the session
     if (window.google && window.google.accounts) {
       window.google.accounts.id.disableAutoSelect();
     }
@@ -642,9 +663,9 @@
     $('nav-settings').hidden = !isAdmin;
     $('invite-teacher-btn').hidden = !isAdmin;
     updateCurrentUserLabel();
-    await refreshTeacherOptions();
     showView('dashboard');
-    loadDashboard();
+    loadDashboard(); // instant from cache when available
+    refreshTeacherOptions(); // filters only; never block first paint
   }
 
   // ---------- Navigation ----------
@@ -828,42 +849,56 @@
   }
 
   // ---------- Dashboard ----------
-  async function loadDashboard() {
+  function renderDashboard(data) {
     var container = $('dashboard-content');
-    container.innerHTML = '<p class="empty-state">' + escapeHtml(t('loadingDashboard')) + '</p>';
+    // Background refresh must not wipe a half-typed quick search.
+    var prevSearch = $('quick-search-input');
+    var prevSearchValue = prevSearch ? prevSearch.value : '';
+    var s = data.stats;
+    container.innerHTML =
+      '<div class="stats-grid">' +
+      statCard(s.totalStudents, t('statTotalStudents')) +
+      statCard(s.totalTeachers, t('statTotalTeachers')) +
+      statCard(s.activeStudents, t('statActiveStudents')) +
+      statCard(s.needsFollowUp, t('statNeedsFollowUp'), true) +
+      statCard(s.archivedStudents || 0, t('statArchivedStudents')) +
+      '</div>' +
+      '<div class="card"><h3 class="section-title">' + escapeHtml(t('quickSearchTitle')) + '</h3>' +
+      '<form id="quick-search" class="form-grid"><label>' + escapeHtml(t('quickSearchLabel')) +
+      '<input type="search" id="quick-search-input" placeholder="' +
+      escapeHtml(t('quickSearchPlaceholder')) + '"></label>' +
+      '<div><button type="submit" class="btn btn-primary">' + escapeHtml(t('search')) +
+      '</button></div></form></div>' +
+      '<div class="card"><h3 class="section-title">' + escapeHtml(t('needsFollowUpTitle')) +
+      '<span class="muted">' + escapeHtml(t('needsFollowUpHint', { days: fmtNum(data.followUpDays) })) +
+      '</span></h3>' +
+      (data.needsFollowUpStudents.length
+        ? '<ul class="student-list">' + data.needsFollowUpStudents.map(studentCardHtml).join('') + '</ul>'
+        : '<p class="empty-state">' + escapeHtml(t('needsFollowUpEmpty')) + '</p>') +
+      '</div>' +
+      '<div class="card"><h3 class="section-title">' + escapeHtml(t('recentUpdates')) + '</h3>' +
+      activityListHtml(data.recentActivity) + '</div>';
+    bindStudentCards(container);
+    if (prevSearchValue) $('quick-search-input').value = prevSearchValue;
+    $('quick-search').addEventListener('submit', function (e) {
+      e.preventDefault();
+      $('filter-search').value = $('quick-search-input').value.trim();
+      showView('students');
+      loadStudents();
+    });
+  }
+  async function loadDashboard() {
+    var seq = ++state.readSeq.dashboard;
+    var container = $('dashboard-content');
+    if (!dataCache.get(cacheScope(), dataCache.keyFor('dashboard', {}))) {
+      container.innerHTML = '<p class="empty-state">' +
+        escapeHtml(t('loadingDashboard')) + '</p>';
+    }
     try {
-      var data = await api('dashboard', {});
-      var s = data.stats;
-      container.innerHTML =
-        '<div class="stats-grid">' +
-        statCard(s.totalStudents, t('statTotalStudents')) +
-        statCard(s.totalTeachers, t('statTotalTeachers')) +
-        statCard(s.activeStudents, t('statActiveStudents')) +
-        statCard(s.needsFollowUp, t('statNeedsFollowUp'), true) +
-        statCard(s.archivedStudents || 0, t('statArchivedStudents')) +
-        '</div>' +
-        '<div class="card"><h3 class="section-title">' + escapeHtml(t('quickSearchTitle')) + '</h3>' +
-        '<form id="quick-search" class="form-grid"><label>' + escapeHtml(t('quickSearchLabel')) +
-        '<input type="search" id="quick-search-input" placeholder="' +
-        escapeHtml(t('quickSearchPlaceholder')) + '"></label>' +
-        '<div><button type="submit" class="btn btn-primary">' + escapeHtml(t('search')) +
-        '</button></div></form></div>' +
-        '<div class="card"><h3 class="section-title">' + escapeHtml(t('needsFollowUpTitle')) +
-        '<span class="muted">' + escapeHtml(t('needsFollowUpHint', { days: fmtNum(data.followUpDays) })) +
-        '</span></h3>' +
-        (data.needsFollowUpStudents.length
-          ? '<ul class="student-list">' + data.needsFollowUpStudents.map(studentCardHtml).join('') + '</ul>'
-          : '<p class="empty-state">' + escapeHtml(t('needsFollowUpEmpty')) + '</p>') +
-        '</div>' +
-        '<div class="card"><h3 class="section-title">' + escapeHtml(t('recentUpdates')) + '</h3>' +
-        activityListHtml(data.recentActivity) + '</div>';
-      bindStudentCards(container);
-      $('quick-search').addEventListener('submit', function (e) {
-        e.preventDefault();
-        $('filter-search').value = $('quick-search-input').value.trim();
-        showView('students');
-        loadStudents();
+      var result = await cachedRead('dashboard', {}, function (data) {
+        if (seq === state.readSeq.dashboard) renderDashboard(data);
       });
+      if (result.refreshError) showGlobalError(result.refreshError.message, loadDashboard);
     } catch (err) {
       container.innerHTML = '';
       showGlobalError(err.message, loadDashboard);
@@ -893,9 +928,22 @@
     }
   }
 
-  async function loadStudents() {
+  function renderStudents(data) {
     var container = $('students-content');
-    container.innerHTML = '<p class="empty-state">' + escapeHtml(t('loadingStudents')) + '</p>';
+    if (!data.students.length) {
+      container.innerHTML = '<div class="card empty-state">' +
+        escapeHtml(t('studentsEmpty')) + '</div>';
+      return;
+    }
+    container.innerHTML = '<p class="muted">' +
+      escapeHtml(t('resultsCount', { count: fmtNum(data.students.length) })) + '</p>' +
+      '<ul class="student-list">' + data.students.map(studentCardHtml).join('') + '</ul>';
+    bindStudentCards(container);
+  }
+
+  async function loadStudents() {
+    var seq = ++state.readSeq.students;
+    var container = $('students-content');
     var payload = {
       search: $('filter-search').value.trim(),
       teacherId: $('filter-teacher').value,
@@ -905,17 +953,15 @@
       staleOnly: state.studentFilterChip === 'stale' ||
         $('filter-stale').checked
     };
+    if (!dataCache.get(cacheScope(), dataCache.keyFor('listStudents', payload))) {
+      container.innerHTML = '<p class="empty-state">' +
+        escapeHtml(t('loadingStudents')) + '</p>';
+    }
     try {
-      var data = await api('listStudents', payload);
-      if (!data.students.length) {
-        container.innerHTML = '<div class="card empty-state">' +
-          escapeHtml(t('studentsEmpty')) + '</div>';
-        return;
-      }
-      container.innerHTML = '<p class="muted">' +
-        escapeHtml(t('resultsCount', { count: fmtNum(data.students.length) })) + '</p>' +
-        '<ul class="student-list">' + data.students.map(studentCardHtml).join('') + '</ul>';
-      bindStudentCards(container);
+      var result = await cachedRead('listStudents', payload, function (data) {
+        if (seq === state.readSeq.students) renderStudents(data);
+      });
+      if (result.refreshError) showGlobalError(result.refreshError.message, loadStudents);
     } catch (err) {
       container.innerHTML = '';
       showGlobalError(err.message, loadStudents);
@@ -927,12 +973,24 @@
     state.currentStudentId = studentId;
     showView('student-profile');
     var container = $('profile-content');
-    container.innerHTML = '<p class="empty-state">' + escapeHtml(t('loadingProfile')) + '</p>';
+    var payload = { studentId: studentId };
+    if (!dataCache.get(cacheScope(), dataCache.keyFor('getStudent', payload))) {
+      container.innerHTML = '<p class="empty-state">' +
+        escapeHtml(t('loadingProfile')) + '</p>';
+    }
     try {
-      var data = await api('getStudent', { studentId: studentId });
-      state.currentProfile = data;
-      renderProfile(data);
+      var result = await cachedRead('getStudent', payload, function (data) {
+        // Ignore a late refresh if the user already opened another student.
+        if (state.currentStudentId !== studentId) return;
+        state.currentProfile = data;
+        renderProfile(data);
+      });
+      if (result.refreshError && state.currentStudentId === studentId) {
+        showGlobalError(result.refreshError.message,
+          function () { openStudentProfile(studentId); });
+      }
     } catch (err) {
+      if (state.currentStudentId !== studentId) return;
       container.innerHTML = '';
       showGlobalError(err.message, function () { openStudentProfile(studentId); });
     }
