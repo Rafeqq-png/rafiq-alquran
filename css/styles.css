@@ -417,3 +417,20 @@ input, select, textarea {
 .signin-button { margin-block: 16px; min-height: 42px; }
 .progress { height: 8px; }
 .report-table { font-size: 13px; }
+
+/* Whole student card opens the profile (2027-01-01): the name button's
+   stretched overlay covers the card, so one tap anywhere on it works.
+   Quick-add buttons stay above the overlay and keep their own actions.
+   The name button remains the keyboard/screen-reader entry point. */
+.student-card { position: relative; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.student-name-btn { min-height: 42px; }
+.student-name-btn::after {
+  content: ""; position: absolute; inset: 0;
+  border-radius: var(--radius); cursor: pointer;
+}
+.student-card:hover .student-name { text-decoration: underline; }
+.student-card .quick-actions { position: relative; z-index: 1; }
+.student-name-btn:focus-visible { outline: none; }
+.student-name-btn:focus-visible::after {
+  outline: 3px solid var(--green-700); outline-offset: 2px;
+}
