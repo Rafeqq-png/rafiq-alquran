@@ -187,8 +187,15 @@ dialog::backdrop { background: rgba(12, 59, 33, .45); }
   padding: .8rem 1.2rem; border-radius: 12px; box-shadow: var(--shadow); z-index: 70;
 }
 .loading {
-  position: fixed; inset: 0; display: grid; place-items: center; z-index: 65;
-  background: rgba(247, 245, 238, .72); font-weight: 700; color: var(--green-900);
+  /* Non-blocking pill: cached content stays visible and tappable while a
+     refresh/save runs (a full-screen overlay made cached screens feel
+     frozen for the whole Apps Script round-trip). */
+  position: fixed; bottom: 1.2rem; inset-inline: 1rem; margin-inline: auto;
+  width: fit-content; max-width: calc(100vw - 2rem);
+  display: flex; align-items: center; z-index: 65; pointer-events: none;
+  background: rgba(247, 245, 238, .94); font-weight: 700; color: var(--green-900);
+  padding: .6rem 1rem; border-radius: 999px;
+  box-shadow: 0 4px 18px rgba(0,0,0,.18);
 }
 .spinner {
   width: 22px; height: 22px; border: 3px solid var(--green-100);
