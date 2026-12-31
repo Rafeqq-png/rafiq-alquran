@@ -81,7 +81,9 @@
     invitation_expiry_days: 'fieldInvitationExpiryDays',
     general_notes: 'fieldGeneralNotes', email: 'fieldEmail', role: 'fieldRole',
     current_surah_number: 'fieldCurrentSurahNumber', current_ayah: 'fieldCurrentAyah',
-    amount_text: 'fieldAmountText', last_surah_number: 'fieldLastSurahNumber',
+    amount_text: 'fieldAmountText', surah_number: 'fieldSurahNumber',
+    from_ayah: 'fieldFromAyah', to_ayah: 'fieldToAyah',
+    last_surah_number: 'fieldLastSurahNumber',
     last_ayah: 'fieldLastAyah', preferred_language: 'fieldPreferredLanguage',
     khatma_number: 'fieldKhatmaNumber', progress_percent: 'fieldProgressPercent',
     expires_at: 'fieldExpiresAt', last_sent_at: 'fieldLastSentAt',
@@ -498,6 +500,53 @@
     if (!name) return '—';
     return t('positionLabel', { surah: name, ayah: fmtNum(ayah) });
   }
+  // "Surah Al-Baqarah: ayahs 1–5" for range sessions; legacy whole-surah
+  // sessions fall back to their free-text amount.
+  function memorizationRangeLabel(m) {
+    if (m && m.surahNumber && m.fromAyah && m.toAyah) {
+      return t('memorizationRangeLabel', {
+        surah: Q.surahName(m.surahNumber, state.lang),
+        from: fmtNum(m.fromAyah), to: fmtNum(m.toAyah)
+      });
+    }
+    return (m && m.amountText) || t('memorizationUpdateFallback');
+  }
+  // "Surah An-Naba: ayahs 1-40" for range sessions; legacy recitation
+  // rows only carry an end position.
+  function recitationRangeLabel(r) {
+    if (r && r.surahNumber && r.fromAyah && r.toAyah) {
+      return t('memorizationRangeLabel', {
+        surah: Q.surahName(r.surahNumber, state.lang),
+        from: fmtNum(r.fromAyah), to: fmtNum(r.toAyah)
+      });
+    }
+    return r && r.surahNumber ? positionLabel(r.surahNumber, r.ayah) : '—';
+  }
+  /**
+   * Next-page suggestion (Madani mushaf) from newest-first sessions.
+   * Falls back to continuing after a legacy end position when no range
+   * session exists yet; null when finished in the inferred direction.
+   */
+  function suggestionFor(sessions, fallbackSurah, fallbackAyah) {
+    var suggestion = Q.nextPageSuggestion(sessions || []);
+    if (suggestion) return suggestion;
+    var hasRange = (sessions || []).some(function (m) {
+      return m && m.surahNumber && m.fromAyah && m.toAyah;
+    });
+    if (!hasRange && fallbackSurah && fallbackAyah) {
+      return Q.nextPageSuggestion([{
+        surahNumber: fallbackSurah, fromAyah: fallbackAyah, toAyah: fallbackAyah
+      }]);
+    }
+    return null;
+  }
+  function suggestionHintHtml(suggestion) {
+    if (!suggestion) return '';
+    return '<p class="muted">' + escapeHtml(t(
+      suggestion.direction === 'backward'
+        ? 'nextPageSuggestionBackward' : 'nextPageSuggestion',
+      { page: fmtNum(suggestion.page) })) + '</p>';
+  }
   function fieldLabel(key) {
     var labelKey = FIELD_LABEL_KEYS[key];
     return labelKey ? t(labelKey) : key; // legacy Arabic labels pass through
@@ -529,14 +578,18 @@
           : ' — ' + escapeHtml(t('daysAgo', { days: fmtNum(staleDays) }))) + '</span>'
       : '';
     var memo = student.latestMemorization
-      ? t('memorizationLabel') + ': ' + (student.latestMemorization.amountText ||
-          positionLabel(student.latestMemorization.lastSurahNumber,
-            student.latestMemorization.lastAyah))
+      ? t('memorizationLabel') + ': ' +
+          memorizationRangeLabel(student.latestMemorization)
       : t('memorizationLabel') + ': ' + t('memorizationNone');
     var khatma = student.activeKhatma
       ? t('khatmaCurrent') + ': ' +
-        positionLabel(student.activeKhatma.currentSurahNumber, student.activeKhatma.currentAyah) +
-        ' (' + fmtNum(student.activeKhatma.progressPercent) + '%)'
+        (student.activeKhatma.currentSurahNumber
+          ? positionLabel(student.activeKhatma.currentSurahNumber,
+              student.activeKhatma.currentAyah) + ' — '
+          : '') +
+        t('khatmaReadAyahs', {
+          count: fmtNum(student.activeKhatma.readAyahs || 0)
+        }) + ' (' + fmtNum(student.activeKhatma.progressPercent) + '%)'
       : t('khatmaCurrent') + ': ' + t('khatmaNone');
     return '<li><button type="button" class="card student-card" data-student-id="' +
       escapeHtml(student.studentId) + '">' +
@@ -701,16 +754,19 @@
       meta(t('memorizedSurahCount'), fmtNum(a.memorizedSurahCount || 0)) +
       meta(t('memorizedAyahs'), fmtNum(a.memorizedAyahs || 0)) +
       meta(t('memorizedAjzaApprox'), fmtNum(a.memorizedAjzaApprox || 0)) +
+      meta(t('memorizedPercent'), fmtNum(a.memorizedPercent || 0) + '%') +
       meta(t('fullyMemorizedAjza'), fmtNum(a.fullyMemorizedAjza || 0)) +
-      meta(t('totalAmount'), a.totalAmountText || '—') +
       meta(t('completedKhatmasCount'), fmtNum(a.completedKhatmas || 0)) +
       meta(t('lastMemorizationPosition'), a.lastMemorizationPosition
         ? positionLabel(a.lastMemorizationPosition.surahNumber,
             a.lastMemorizationPosition.ayah) : '—') +
-      meta(t('lastRecitationPosition'), a.lastRecitationPosition
-        ? positionLabel(a.lastRecitationPosition.surahNumber,
-            a.lastRecitationPosition.ayah) + ' (' +
-          fmtNum(a.lastRecitationPosition.progressPercent) + '%)' : '—') +
+      meta(t('lastRecitationPosition'), a.lastRecitationPosition &&
+          a.lastRecitationPosition.surahNumber
+        ? recitationRangeLabel(a.lastRecitationPosition) + ' — ' +
+          t('khatmaReadAyahs', {
+            count: fmtNum(a.lastRecitationPosition.readAyahs || 0)
+          }) + ' (' + fmtNum(a.lastRecitationPosition.progressPercent) + '%)'
+        : '—') +
       meta(t('totalSessions'), fmtNum(a.totalSessions || 0)) +
       meta(t('memorizationSessionsCount'), fmtNum(a.memorizationSessions || 0)) +
       meta(t('recitationSessionsCount'), fmtNum(a.recitationSessions || 0)) +
@@ -799,11 +855,15 @@
         meta(t('memorizationSessionsCount'), fmtNum(b.memorizationSessions)) +
         meta(t('recitationSessionsCount'), fmtNum(b.recitationSessions)) +
         meta(t('lastSessionDate'), fmtDate(b.lastSessionDate)) +
+        (b.memorizedAyahs != null
+          ? meta(t('memorizedAyahs'), fmtNum(b.memorizedAyahs)) : '') +
+        (b.recitationAyahs != null
+          ? meta(t('recitationAyahs'), fmtNum(b.recitationAyahs)) : '') +
         meta(t('lastMemorizationPosition'), b.latestMemorization
           ? positionLabel(b.latestMemorization.lastSurahNumber,
               b.latestMemorization.lastAyah) : '—') +
         meta(t('lastRecitationPosition'), b.latestRecitation
-          ? positionLabel(b.latestRecitation.surahNumber, b.latestRecitation.ayah) +
+          ? recitationRangeLabel(b.latestRecitation) +
             ' (' + fmtNum(b.latestRecitation.progressPercent) + '%)' : '—') +
         '</dl></li>';
     }).join('') + '</ul>';
@@ -815,7 +875,7 @@
       events.push({
         date: m.sessionDate, createdAt: m.createdAt,
         label: t('activityMemorizationSessionAdded') + ' — ' +
-          positionLabel(m.lastSurahNumber, m.lastAyah),
+          memorizationRangeLabel(m),
         teacherName: m.teacherName
       });
     });
@@ -823,7 +883,7 @@
       events.push({
         date: r.sessionDate, createdAt: r.createdAt,
         label: t('activityRecitationSessionAdded') + ' — ' +
-          positionLabel(r.surahNumber, r.ayah) +
+          recitationRangeLabel(r) +
           ' (' + fmtNum(r.progressPercent) + '%)',
         teacherName: r.teacherName
       });
@@ -847,12 +907,15 @@
       return '<p class="empty-state">' + escapeHtml(t('memorizationEmpty')) + '</p>';
     }
     return '<ul class="history-list">' + items.map(function (m) {
-      var surahs = Q.surahNames(m.memorizedSurahNumbers || [], state.lang);
+      var isRange = !!(m.surahNumber && m.fromAyah && m.toAyah);
+      var surahs = isRange ? []
+        : Q.surahNames(m.memorizedSurahNumbers || [], state.lang);
       var joiner = state.lang === 'ar' ? '\u060c ' : ', ';
       return '<li class="history-item">' +
-        '<strong>' + escapeHtml(m.amountText || t('memorizationUpdateFallback')) + '</strong>' +
-        '<div>' + escapeHtml(t('lastPosition')) + ': ' +
-        escapeHtml(positionLabel(m.lastSurahNumber, m.lastAyah)) + '</div>' +
+        '<strong>' + escapeHtml(memorizationRangeLabel(m)) + '</strong>' +
+        (isRange ? '' :
+          '<div>' + escapeHtml(t('lastPosition')) + ': ' +
+          escapeHtml(positionLabel(m.lastSurahNumber, m.lastAyah)) + '</div>') +
         (surahs.length
           ? '<div class="muted">' + escapeHtml(t('memorizedSurahs')) + ': ' +
             escapeHtml(surahs.join(joiner)) + '</div>' : '') +
@@ -872,8 +935,9 @@
     (khatmas || []).forEach(function (k) { numberById[k.khatmaId] = k.khatmaNumber; });
     return '<ul class="history-list">' + items.map(function (r) {
       return '<li class="history-item"><strong>' +
+        escapeHtml(recitationRangeLabel(r)) +
+        '</strong><div class="muted">' +
         escapeHtml(t('khatmaNumber', { number: fmtNum(numberById[r.khatmaId] || '—') })) +
-        '</strong><div>' + escapeHtml(positionLabel(r.surahNumber, r.ayah)) +
         ' — ' + escapeHtml(t('juzLabel', { juz: fmtNum(r.juz) })) +
         ' (' + fmtNum(r.progressPercent) + '%)</div>' +
         '<div class="muted">' + fmtDate(r.sessionDate) + ' • ' +
@@ -890,9 +954,11 @@
     }
     return '<ul class="history-list">' + items.map(function (k) {
       var pct = Math.min(100, Math.max(0, Number(k.progressPercent) || 0));
-      var sessionCount = (sessions || []).filter(function (r) {
+      var ownSessions = (sessions || []).filter(function (r) {
         return r.khatmaId === k.khatmaId;
-      }).length;
+      });
+      var sessionCount = ownSessions.length;
+      var lastRead = ownSessions[0] || null; // newest first
       var actions = k.status === 'active'
         ? '<div class="card-actions"><button type="button" class="btn btn-small" data-update-khatma="' +
           escapeHtml(k.khatmaId) + '">' + escapeHtml(t('recordProgress')) + '</button>' +
@@ -902,9 +968,14 @@
       return '<li class="history-item">' +
         '<strong>' + escapeHtml(t('khatmaNumber', { number: fmtNum(k.khatmaNumber) })) +
         '</strong> ' + actions +
-        '<div>' + escapeHtml(t('currentPosition')) + ': ' +
-        escapeHtml(positionLabel(k.currentSurahNumber, k.currentAyah)) +
-        ' — ' + escapeHtml(t('juzLabel', { juz: fmtNum(k.currentJuz) })) + '</div>' +
+        '<div>' + escapeHtml(t('khatmaReadAyahs', {
+          count: fmtNum(k.readAyahs || 0)
+        })) + '</div>' +
+        (lastRead
+          ? '<div>' + escapeHtml(t('lastRead')) + ': ' +
+            escapeHtml(recitationRangeLabel(lastRead)) +
+            ' — ' + escapeHtml(t('juzLabel', { juz: fmtNum(k.currentJuz) })) +
+            '</div>' : '') +
         '<div class="progress" role="progressbar" aria-valuenow="' + pct +
         '" aria-valuemin="0" aria-valuemax="100" aria-label="' +
         escapeHtml(t('progressOfAyahs', { percent: fmtNum(pct) })) +
@@ -1162,10 +1233,11 @@
       ['memorizedSurahCount', 'colMemorizedSurahs'],
       ['memorizedAyahs', 'colMemorizedAyahs'],
       ['memorizedAjzaApprox', 'colMemorizedAjza'],
-      ['totalAmountText', 'colTotalAmount'],
+      ['memorizedPercent', 'colMemorizedPercent'],
       ['lastMemorization', 'colLastMemorization'],
       ['completedKhatmas', 'colCompletedKhatmas'],
       ['lastRecitation', 'colLastRecitation'], ['lastRecitationJuz', 'colJuz'],
+      ['lastRecitationReadAyahs', 'colLastRecitationReadAyahs'],
       ['lastRecitationProgress', 'colProgress'],
       ['memorizationSessions', 'colMemorizationSessions'],
       ['recitationSessions', 'colRecitationSessions'],
@@ -1178,10 +1250,11 @@
       ['memorizedSurahCount', 'colMemorizedSurahs'],
       ['memorizedAyahs', 'colMemorizedAyahs'],
       ['memorizedAjzaApprox', 'colMemorizedAjza'],
-      ['totalAmountText', 'colTotalAmount'],
+      ['memorizedPercent', 'colMemorizedPercent'],
       ['lastMemorization', 'colLastMemorization'],
       ['completedKhatmas', 'colCompletedKhatmas'],
       ['lastRecitation', 'colLastRecitation'], ['lastRecitationJuz', 'colJuz'],
+      ['lastRecitationReadAyahs', 'colLastRecitationReadAyahs'],
       ['lastRecitationProgress', 'colProgress'],
       ['totalSessions', 'colTotalSessions'],
       ['followingTeachers', 'colFollowingTeachers']
@@ -1215,7 +1288,11 @@
     if (row.lastRecitationSurah) {
       out.lastRecitation = positionLabel(row.lastRecitationSurah, row.lastRecitationAyah);
     }
-    if (row.surahNumber) out.position = positionLabel(row.surahNumber, row.ayah);
+    if (row.surahNumber) {
+      out.position = row.fromAyah && row.toAyah
+        ? memorizationRangeLabel(row)
+        : positionLabel(row.surahNumber, row.ayah);
+    }
     if (row.sessionType) {
       out.sessionType = t(row.sessionType === 'memorization'
         ? 'sessionTypeMemorization' : 'sessionTypeRecitation');
@@ -1435,41 +1512,52 @@
         })) + '</option>';
     }).join('');
   }
-  function positionFields(prefix, surah, ayah) {
-    return '<div class="form-grid two">' +
-      '<label>' + escapeHtml(t('surahField')) + '<select name="' + prefix + 'Surah" required>' +
-      surahOptions(surah || 1) + '</select></label>' +
-      '<label>' + escapeHtml(t('ayahField')) + '<input name="' + prefix +
-      'Ayah" type="number" min="1" required value="' + escapeHtml(ayah || 1) + '">' +
-      '<span class="field-hint" data-ayah-hint="' + prefix + '"></span></label></div>';
+  /** Surah + from-ayah + to-ayah fields, prefilled from a suggestion. */
+  function rangeFieldsHtml(surah, fromAyah, toAyah) {
+    return '<label>' + escapeHtml(t('surahField')) +
+      '<select name="surahNumber" required>' + surahOptions(surah || 1) +
+      '</select></label>' +
+      '<div class="form-grid two">' +
+      '<label>' + escapeHtml(t('fromAyahField')) + ' *' +
+      '<input name="fromAyah" type="number" min="1" required value="' +
+      (fromAyah || 1) + '"></label>' +
+      '<label>' + escapeHtml(t('toAyahField')) + ' *' +
+      '<input name="toAyah" type="number" min="1" required value="' +
+      (toAyah || fromAyah || 1) + '">' +
+      '<span class="field-hint" data-ayah-hint="range"></span></label></div>';
   }
-  function bindPositionHint(form, prefix) {
-    var select = form.elements[prefix + 'Surah'];
-    var input = form.elements[prefix + 'Ayah'];
-    var hint = form.querySelector('[data-ayah-hint="' + prefix + '"]');
-    function update() {
-      var s = Q.getSurah(Number(select.value));
-      if (s) {
-        input.max = s.ayahCount;
+  function bindRangeHint(form) {
+    var select = form.elements.surahNumber;
+    var hint = form.querySelector('[data-ayah-hint="range"]');
+    function updateMax() {
+      var surah = Q.getSurah(Number(select.value));
+      if (!surah) return;
+      form.elements.fromAyah.max = surah.ayahCount;
+      form.elements.toAyah.max = surah.ayahCount;
+      if (hint) {
         hint.textContent = t('ayahHint', {
-          name: Q.surahName(s.number, state.lang), count: fmtNum(s.ayahCount)
+          name: Q.surahName(surah.number, state.lang),
+          count: fmtNum(surah.ayahCount)
         });
       }
     }
-    select.addEventListener('change', update);
-    update();
+    select.addEventListener('change', updateMax);
+    updateMax();
   }
-  function readPosition(form, prefix) {
-    var surah = Number(form.elements[prefix + 'Surah'].value);
-    var ayah = Number(Q.normalizeDigits(form.elements[prefix + 'Ayah'].value));
-    if (!Q.isValidPosition(surah, ayah)) {
-      var s = Q.getSurah(surah);
+  function readRange(form) {
+    var surah = Number(form.elements.surahNumber.value);
+    var fromAyah = Number(Q.normalizeDigits(form.elements.fromAyah.value));
+    var toAyah = Number(Q.normalizeDigits(form.elements.toAyah.value));
+    var s = Q.getSurah(surah);
+    if (!s || !Q.isValidPosition(surah, fromAyah) ||
+        !Q.isValidPosition(surah, toAyah)) {
       throw new Error(t('invalidAyah', {
         name: s ? Q.surahName(s.number, state.lang) : surah,
         count: s ? fmtNum(s.ayahCount) : '?'
       }));
     }
-    return { surah: surah, ayah: ayah };
+    if (fromAyah > toAyah) throw new Error(t('invalidAyahRange'));
+    return { surahNumber: surah, fromAyah: fromAyah, toAyah: toAyah };
   }
 
   function openStudentForm(student) {
@@ -1525,58 +1613,64 @@
   }
 
   function openMemorizationForm(student) {
-    var latest = state.currentProfile && state.currentProfile.memorizationSessions[0];
+    var sessions = (state.currentProfile &&
+      state.currentProfile.memorizationSessions) || [];
+    var latest = sessions[0];
+    // Prefill the next Madani-mushaf page after the last recorded range
+    // (direction inferred; the teacher can edit). No range yet: page 1.
+    var suggestion = suggestionFor(sessions,
+      latest && (latest.surahNumber || latest.lastSurahNumber),
+      latest && (latest.toAyah || latest.lastAyah));
+    var start = suggestion || { surahNumber: 1, fromAyah: 1, toAyah: 7 };
     openModal(t('memorizationFormTitle', { name: student.fullName }), t('saveUpdate'),
       '<div class="form-grid">' +
-      '<label>' + escapeHtml(t('amountLabel')) + ' *<input name="amountText" required maxlength="200" ' +
-      'placeholder="' + escapeHtml(t('amountPlaceholder')) + '" value="' +
-      escapeHtml(latest ? latest.amountText : '') + '"></label>' +
-      '<label>' + escapeHtml(t('memorizedSurahsLabel')) +
-      '<input name="memorizedSurahs" dir="ltr" placeholder="78-114  /  112, 113, 114" value="' +
-      escapeHtml(latest ? (latest.memorizedSurahNumbers || []).join(', ') : '') + '">' +
-      '<span class="field-hint">' + escapeHtml(t('memorizedSurahsHint')) + '</span></label>' +
-      positionFields('last', latest ? latest.lastSurahNumber : 114, latest ? latest.lastAyah : 1) +
-      '<label>' + escapeHtml(t('sessionDate')) +
-      '<input name="sessionDate" type="date" value="' + todayIso() + '"></label>' +
+      rangeFieldsHtml(start.surahNumber, start.fromAyah, start.toAyah) +
+      suggestionHintHtml(suggestion) +
+      '<p class="muted">' + escapeHtml(t('memorizationRangeHint')) + '</p>' +
       '<label>' + escapeHtml(t('teacherNotes')) +
       '<textarea name="notes" maxlength="2000"></textarea></label>' +
       '<p class="muted">' + escapeHtml(t('appendOnlyNote')) + '</p></div>',
       async function (form) {
-        var surahs = Q.parseSurahList(form.elements.memorizedSurahs.value);
-        if (surahs === null) throw new Error(t('invalidSurahList'));
-        var pos = readPosition(form, 'last');
+        var range = readRange(form);
+        // No date is sent: the server stamps today's date (Asia/Amman)
+        // and returns the updated total; the profile reload shows both.
         await api('addMemorizationSession', {
           studentId: student.studentId,
-          amountText: form.elements.amountText.value.trim(),
-          memorizedSurahNumbers: surahs,
-          lastSurahNumber: pos.surah,
-          lastAyah: pos.ayah,
-          sessionDate: form.elements.sessionDate.value || todayIso(),
+          surahNumber: range.surahNumber,
+          fromAyah: range.fromAyah,
+          toAyah: range.toAyah,
           notes: form.elements.notes.value.trim()
         });
         toast(t('memorizationSaved'));
         closeModal();
         openStudentProfile(student.studentId);
       });
-    bindPositionHint($('modal-form'), 'last');
+    bindRangeHint($('modal-form'));
   }
 
   function openKhatmaForm(student, khatma) {
     var isUpdate = !!khatma;
-    var startSurah = isUpdate ? khatma.currentSurahNumber : 1;
-    var startAyah = isUpdate ? khatma.currentAyah : 1;
+    var sessions = ((state.currentProfile &&
+      state.currentProfile.recitationSessions) || []).filter(function (r) {
+        return isUpdate && r.khatmaId === khatma.khatmaId;
+      });
+    // Prefill the next Madani-mushaf page after what was last read in
+    // this khatma (forward or backwards, inferred from the sessions;
+    // the teacher can edit). A new khatma starts from page 1 by
+    // default, but any surah/order may be entered instead.
+    var suggestion = isUpdate
+      ? suggestionFor(sessions, khatma.currentSurahNumber, khatma.currentAyah)
+      : null;
+    var start = suggestion || { surahNumber: 1, fromAyah: 1, toAyah: 7 };
     openModal(
       isUpdate
         ? t('khatmaFormTitleUpdate', { number: fmtNum(khatma.khatmaNumber) })
         : t('khatmaFormTitleNew', { name: student.fullName }),
       isUpdate ? t('saveProgress') : t('startKhatma'),
       '<div class="form-grid">' +
-      positionFields('current', startSurah, startAyah) +
-      '<p class="muted" id="khatma-progress-preview"></p>' +
-      (isUpdate ? '' : '<label>' + escapeHtml(t('khatmaStartDate')) +
-        '<input name="startDate" type="date" value="' + todayIso() + '"></label>') +
-      '<label>' + escapeHtml(t('sessionDate')) +
-      '<input name="sessionDate" type="date" value="' + todayIso() + '"></label>' +
+      rangeFieldsHtml(start.surahNumber, start.fromAyah, start.toAyah) +
+      suggestionHintHtml(suggestion) +
+      '<p class="muted">' + escapeHtml(t('recitationRangeHint')) + '</p>' +
       '<label>' + escapeHtml(t('teacherNotes')) +
       '<textarea name="notes" maxlength="2000"></textarea></label>' +
       (isUpdate ? '' : '<label class="checkbox-label">' +
@@ -1584,25 +1678,27 @@
         '<span>' + escapeHtml(t('recordFirstSession')) + '</span></label>') +
       '<p class="muted">' + escapeHtml(t('appendOnlyNote')) + '</p></div>',
       async function (form) {
-        var pos = readPosition(form, 'current');
+        var range = readRange(form);
+        var notes = form.elements.notes.value.trim();
         if (isUpdate) {
+          // No date is sent: the server stamps today (Asia/Amman) and
+          // updates the khatma total from the range union.
           await api('updateKhatma', {
             khatmaId: khatma.khatmaId,
             expectedVersion: khatma.version,
-            currentSurahNumber: pos.surah,
-            currentAyah: pos.ayah,
-            sessionDate: form.elements.sessionDate.value || todayIso(),
-            notes: form.elements.notes.value.trim()
+            surahNumber: range.surahNumber,
+            fromAyah: range.fromAyah,
+            toAyah: range.toAyah,
+            notes: notes
           });
           toast(t('khatmaSaved'));
         } else {
           await api('createKhatma', {
             studentId: student.studentId,
-            currentSurahNumber: pos.surah,
-            currentAyah: pos.ayah,
-            startDate: form.elements.startDate.value || todayIso(),
-            sessionDate: form.elements.sessionDate.value || todayIso(),
-            notes: form.elements.notes.value.trim(),
+            surahNumber: range.surahNumber,
+            fromAyah: range.fromAyah,
+            toAyah: range.toAyah,
+            notes: notes,
             recordFirstSession: form.elements.recordFirstSession.checked
           });
           toast(t('khatmaStarted'));
@@ -1610,24 +1706,7 @@
         closeModal();
         openStudentProfile(student.studentId);
       });
-    var form = $('modal-form');
-    bindPositionHint(form, 'current');
-    function preview() {
-      var surah = Number(form.elements.currentSurah.value);
-      var ayah = Number(form.elements.currentAyah.value);
-      var el = $('khatma-progress-preview');
-      if (Q.isValidPosition(surah, ayah)) {
-        el.textContent = t('khatmaPreview', {
-          juz: fmtNum(Q.juzForPosition(surah, ayah)),
-          percent: fmtNum(Q.progressPercent(surah, ayah))
-        });
-      } else {
-        el.textContent = t('khatmaPreviewInvalid');
-      }
-    }
-    form.elements.currentSurah.addEventListener('change', preview);
-    form.elements.currentAyah.addEventListener('input', preview);
-    preview();
+    bindRangeHint($('modal-form'));
   }
 
   function confirmCompleteKhatma(student, khatma) {
