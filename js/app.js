@@ -42,6 +42,9 @@
     currentProfile: null,
     currentReport: null, // {type, rows, generatedAt} for CSV/print
     inviteToken: null,
+    theme: 'light',
+    studentFilterChip: 'all',
+    studentsById: {},
     lastReadRetry: null, // function to re-run after a failed read
     loadingCount: 0
   };
@@ -55,7 +58,11 @@
     student_unarchived: 'activityStudentUnarchived',
     memorization_added: 'activityMemorizationAdded',
     memorization_session_added: 'activityMemorizationSessionAdded',
+    memorization_session_updated: 'activityMemorizationSessionUpdated',
+    memorization_session_deleted: 'activityMemorizationSessionDeleted',
     recitation_session_added: 'activityRecitationSessionAdded',
+    recitation_session_updated: 'activityRecitationSessionUpdated',
+    recitation_session_deleted: 'activityRecitationSessionDeleted',
     settings_updated: 'activitySettingsUpdated',
     khatma_created: 'activityKhatmaCreated',
     khatma_updated: 'activityKhatmaUpdated',
@@ -86,6 +93,7 @@
     last_surah_number: 'fieldLastSurahNumber',
     last_ayah: 'fieldLastAyah', preferred_language: 'fieldPreferredLanguage',
     khatma_number: 'fieldKhatmaNumber', progress_percent: 'fieldProgressPercent',
+    rating: 'fieldRating', deleted_at: 'fieldDeletedAt', notes: 'teacherNotes',
     expires_at: 'fieldExpiresAt', last_sent_at: 'fieldLastSentAt',
     accepted_at: 'fieldAcceptedAt', revoked_at: 'fieldRevokedAt',
     no_change: 'fieldNoChange'
@@ -203,6 +211,7 @@
     try { window.localStorage.setItem(LANG_STORAGE_KEY, lang); } catch (e) { /* ignore */ }
     applyStaticTranslations();
     updateCurrentUserLabel();
+    applyTheme(state.theme || storedTheme());
     if (options.rerender && state.me) rerenderCurrentView();
     if (options.rerender && !state.me && !$('signin-screen').hidden) {
       showSignIn(state.lastSignInMessage || null, true);
@@ -236,8 +245,47 @@
 
   function updateCurrentUserLabel() {
     if (!state.me) return;
-    $('current-user').textContent = state.me.fullName + ' — ' +
+    var label = state.me.fullName + ' — ' +
       t(state.me.role === 'admin' ? 'roleAdmin' : 'roleTeacher');
+    $('current-user').textContent = label;
+    var drawerUser = $('drawer-user');
+    if (drawerUser) drawerUser.textContent = label;
+  }
+
+  // ---------- Theme (dark mode, saved per user on this device) ----------
+  var THEME_STORAGE_KEY = 'rafiq-theme';
+  function storedTheme() {
+    try {
+      var saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === 'dark' || saved === 'light') return saved;
+    } catch (e) { /* ignore */ }
+    return window.matchMedia &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches
+      ? 'dark' : 'light';
+  }
+  function applyTheme(theme) {
+    state.theme = theme === 'dark' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', state.theme);
+    try { window.localStorage.setItem(THEME_STORAGE_KEY, state.theme); }
+    catch (e) { /* ignore */ }
+    var btn = $('dark-mode-btn');
+    if (btn) {
+      btn.textContent = state.theme === 'dark'
+        ? '☀ ' + t('lightMode') : '🌙 ' + t('darkMode');
+      btn.setAttribute('aria-pressed', state.theme === 'dark' ? 'true' : 'false');
+    }
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content',
+      state.theme === 'dark' ? '#111827' : '#14532d');
+  }
+
+  // ---------- Drawer navigation ----------
+  function setDrawer(open) {
+    var drawer = $('drawer');
+    drawer.classList.toggle('is-open', open);
+    drawer.setAttribute('aria-hidden', open ? 'false' : 'true');
+    $('drawer-scrim').hidden = !open;
+    $('menu-btn').setAttribute('aria-expanded', open ? 'true' : 'false');
   }
 
   // ---------- API ----------
@@ -483,6 +531,7 @@
       else tab.removeAttribute('aria-current');
     });
     hideGlobalError();
+    setDrawer(false);
   }
 
   // ---------- Shared rendering ----------
@@ -569,44 +618,82 @@
     }
     return '<ul class="activity-list">' + items.map(activityItemHtml).join('') + '</ul>';
   }
+  function ratingBadgeHtml(rating) {
+    if (!rating) return '';
+    var key = rating === 'excellent' ? 'ratingExcellent'
+      : rating === 'good' ? 'ratingGood' : 'ratingNeedsReview';
+    return ' <span class="rating-badge">' +
+      (rating === 'excellent' ? '⭐ ' : '') + escapeHtml(t(key)) + '</span>';
+  }
+  function progressBarHtml(percent, gold) {
+    var pct = Math.min(100, Math.max(0, Number(percent) || 0));
+    return '<div class="progress" role="progressbar" aria-valuenow="' + pct +
+      '" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar' +
+      (gold ? ' gold' : '') + '" style="width:' + pct + '%"></div></div>';
+  }
   function studentCardHtml(student) {
+    state.studentsById[student.studentId] = student;
     var staleDays = daysSince(student.lastActivityAt);
     var attention = student.needsFollowUp
-      ? '<span class="badge attention">' + escapeHtml(t('needsFollowUpBadge')) +
-        (staleDays === null
-          ? ' — ' + escapeHtml(t('needsFollowUpNoUpdates'))
-          : ' — ' + escapeHtml(t('daysAgo', { days: fmtNum(staleDays) }))) + '</span>'
-      : '';
-    var memo = student.latestMemorization
-      ? t('memorizationLabel') + ': ' +
-          memorizationRangeLabel(student.latestMemorization)
-      : t('memorizationLabel') + ': ' + t('memorizationNone');
-    var khatma = student.activeKhatma
-      ? t('khatmaCurrent') + ': ' +
-        (student.activeKhatma.currentSurahNumber
-          ? positionLabel(student.activeKhatma.currentSurahNumber,
-              student.activeKhatma.currentAyah) + ' — '
-          : '') +
-        t('khatmaReadAyahs', {
-          count: fmtNum(student.activeKhatma.readAyahs || 0)
-        }) + ' (' + fmtNum(student.activeKhatma.progressPercent) + '%)'
-      : t('khatmaCurrent') + ': ' + t('khatmaNone');
-    return '<li><button type="button" class="card student-card" data-student-id="' +
-      escapeHtml(student.studentId) + '">' +
-      '<span class="card-top"><span class="student-name">' + escapeHtml(student.fullName) + '</span>' +
-      '<span>' + statusBadge(student.status) + ' ' + attention + '</span></span>' +
-      '<span class="meta-grid">' +
-      '<span><dt>' + escapeHtml(t('followingTeachers')) + ':</dt> <dd>' +
-      escapeHtml((student.followingTeacherNames || []).join(
-        state.lang === 'ar' ? '\u060c ' : ', ') || t('noFollowingTeachers')) + '</dd></span>' +
-      '<span><dt>' + escapeHtml(t('lastUpdate')) + ':</dt> <dd>' +
-      fmtDate(student.lastActivityAt) + '</dd></span>' +
-      '<span>' + escapeHtml(memo) + '</span><span>' + escapeHtml(khatma) + '</span>' +
-      '</span></button></li>';
+      ? '<span class="badge attention">⚠️ ' + escapeHtml(t('needsFollowUpBadge')) +
+        '</span>' : '';
+    var totals = student.memorizationTotals || {};
+    var memoAyahs = totals.memorizedAyahs != null ? totals.memorizedAyahs : 0;
+    var memoPct = totals.memorizedPercent != null ? totals.memorizedPercent : 0;
+    var khatma = student.activeKhatma;
+    var metaLine = [student.age != null
+        ? t('age') + ' ' + fmtNum(student.age) : '',
+      student.schoolGrade || '',
+      t('lastFollowUp') + ': ' + (staleDays === null
+        ? t('needsFollowUpNoUpdates')
+        : staleDays === 0 ? fmtDate(student.lastActivityAt)
+        : t('daysAgo', { days: fmtNum(staleDays) }))]
+      .filter(Boolean).join(' · ');
+    return '<li><div class="card student-card">' +
+      '<div class="card-top"><button type="button" class="student-name-btn" ' +
+      'data-student-id="' + escapeHtml(student.studentId) + '">' +
+      '<span class="student-name">' + escapeHtml(student.fullName) + '</span></button>' +
+      '<span>' + statusBadge(student.status) + ' ' + attention + '</span></div>' +
+      '<div class="meta-line">' + escapeHtml(metaLine) + '</div>' +
+      '<div class="card-progress">' + escapeHtml(t('memorizationLabel')) +
+      ' <strong>' + escapeHtml(t('ayahsCount', { count: fmtNum(memoAyahs) })) +
+      '</strong> <span class="muted">(' + fmtNum(memoPct) + '%)</span>' +
+      progressBarHtml(memoPct, false) + '</div>' +
+      '<div class="card-progress">' + escapeHtml(t('khatmaCurrent')) +
+      (khatma
+        ? ' <strong>' + escapeHtml(t('ayahsCount',
+            { count: fmtNum(khatma.readAyahs || 0) })) + '</strong>' +
+          ' <span class="muted">(' + fmtNum(khatma.progressPercent) + '%)</span>' +
+          progressBarHtml(khatma.progressPercent, true)
+        : ' <span class="muted">' + escapeHtml(t('khatmaNone')) + '</span>') +
+      '</div>' +
+      '<div class="quick-actions">' +
+      '<button type="button" class="btn btn-primary" data-quick-memorize="' +
+      escapeHtml(student.studentId) + '">' + escapeHtml(t('quickMemorize')) +
+      '</button>' +
+      '<button type="button" class="btn btn-gold" data-quick-recite="' +
+      escapeHtml(student.studentId) + '">' + escapeHtml(t('quickRecite')) +
+      '</button></div>' +
+      '</div></li>';
   }
   function bindStudentCards(container) {
     container.querySelectorAll('[data-student-id]').forEach(function (el) {
       el.addEventListener('click', function () { openStudentProfile(el.dataset.studentId); });
+    });
+    container.querySelectorAll('[data-quick-memorize]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var student = state.studentsById[el.dataset.quickMemorize];
+        if (student) openMemorizationForm(student, student.recentMemorizationSessions);
+      });
+    });
+    container.querySelectorAll('[data-quick-recite]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var student = state.studentsById[el.dataset.quickRecite];
+        if (student) {
+          openKhatmaForm(student, student.activeKhatma || null,
+            student.recentRecitationSessions);
+        }
+      });
     });
   }
 
@@ -682,9 +769,11 @@
     var payload = {
       search: $('filter-search').value.trim(),
       teacherId: $('filter-teacher').value,
-      status: $('filter-status').value,
+      status: state.studentFilterChip === 'archived'
+        ? 'archived' : $('filter-status').value,
       sort: $('filter-sort').value,
-      staleOnly: $('filter-stale').checked
+      staleOnly: state.studentFilterChip === 'stale' ||
+        $('filter-stale').checked
     };
     try {
       var data = await api('listStudents', payload);
@@ -747,6 +836,8 @@
           escapeHtml(st.generalNotes) + '</p>' : '') +
       '<div class="card-actions"><button type="button" class="btn" id="edit-student-btn">' +
       escapeHtml(t('editStudent')) + '</button>' + archiveBtn + '</div></div>' +
+
+      totalCardsHtml(data) +
 
       '<div class="card"><h3 class="section-title">' +
       escapeHtml(t('achievementTitle')) + '</h3>' +
@@ -818,6 +909,116 @@
         if (khatma) confirmCompleteKhatma(st, khatma);
       });
     });
+    var totalMemoBtn = $('total-add-memorization-btn');
+    if (totalMemoBtn) totalMemoBtn.addEventListener('click', function () {
+      openMemorizationForm(st);
+    });
+    var totalRecBtn = $('total-add-recitation-btn');
+    if (totalRecBtn) totalRecBtn.addEventListener('click', function () {
+      var active = (data.recitation || []).find(function (k) {
+        return k.status === 'active';
+      });
+      openKhatmaForm(st, active || null);
+    });
+    document.querySelectorAll('[data-edit-memorization]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var session = data.memorizationSessions.find(function (m) {
+          return m.sessionId === btn.dataset.editMemorization;
+        });
+        if (session) openEditMemorizationForm(st, session);
+      });
+    });
+    document.querySelectorAll('[data-delete-memorization]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var session = data.memorizationSessions.find(function (m) {
+          return m.sessionId === btn.dataset.deleteMemorization;
+        });
+        if (session) confirmDeleteSession(st, session, 'memorization');
+      });
+    });
+    document.querySelectorAll('[data-edit-recitation]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var session = data.recitationSessions.find(function (r) {
+          return r.sessionId === btn.dataset.editRecitation;
+        });
+        if (session) openEditRecitationForm(st, session);
+      });
+    });
+    document.querySelectorAll('[data-delete-recitation]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var session = data.recitationSessions.find(function (r) {
+          return r.sessionId === btn.dataset.deleteRecitation;
+        });
+        if (session) confirmDeleteSession(st, session, 'recitation');
+      });
+    });
+  }
+
+  /** Prominent memorization + khatma totals with next-page add buttons. */
+  function totalCardsHtml(data) {
+    var a = data.achievement || {};
+    var memSessions = data.memorizationSessions || [];
+    var latestMemo = memSessions[0];
+    var memSuggestion = suggestionFor(memSessions,
+      latestMemo && (latestMemo.surahNumber || latestMemo.lastSurahNumber),
+      latestMemo && (latestMemo.toAyah || latestMemo.lastAyah));
+    var memNext = memSuggestion
+      ? t('addMemorizationNext', { range: rangeShortLabel(memSuggestion) })
+      : t('addMemorization');
+    var active = (data.recitation || []).find(function (k) {
+      return k.status === 'active';
+    });
+    var recSessions = (data.recitationSessions || []).filter(function (r) {
+      return active && r.khatmaId === active.khatmaId;
+    });
+    var recSuggestion = active
+      ? suggestionFor(recSessions, active.currentSurahNumber, active.currentAyah)
+      : null;
+    var recNext = recSuggestion
+      ? t('addRecitationNext', { range: rangeShortLabel(recSuggestion) })
+      : t('addKhatma');
+    var lastMemoPos = a.lastMemorizationPosition
+      ? positionLabel(a.lastMemorizationPosition.surahNumber,
+          a.lastMemorizationPosition.ayah) : '—';
+    var lastRead = recSessions[0]
+      ? recitationRangeLabel(recSessions[0]) : '—';
+    return '<div class="total-card memorization">' +
+      '<div class="total-label">' + escapeHtml(t('memorizationTotalTitle')) + '</div>' +
+      '<div class="total-value">' +
+      escapeHtml(t('ayahsCount', { count: fmtNum(a.memorizedAyahs || 0) })) + '</div>' +
+      '<div class="total-sub">' + fmtNum(a.memorizedPercent || 0) + '% · ' +
+      escapeHtml(t('completedSurahsCount',
+        { count: fmtNum(a.memorizedSurahCount || 0) })) + ' · ' +
+      escapeHtml(t('lastPositionShort', { position: lastMemoPos })) + '</div>' +
+      progressBarHtml(a.memorizedPercent || 0, false) +
+      '<button type="button" class="btn btn-light" id="total-add-memorization-btn">' +
+      escapeHtml(memNext) + '</button></div>' +
+      '<div class="total-card khatma">' +
+      '<div class="total-label">' + escapeHtml(t('khatmaTotalTitle')) +
+      (active ? ' · ' + escapeHtml(t('khatmaNumber',
+        { number: fmtNum(active.khatmaNumber) })) : '') + '</div>' +
+      '<div class="total-value">' +
+      escapeHtml(t('ayahsCount',
+        { count: fmtNum(active ? active.readAyahs || 0 : 0) })) + '</div>' +
+      '<div class="total-sub">' +
+      (active ? fmtNum(active.progressPercent) + '% · ' +
+        escapeHtml(t('lastReadShort', { position: lastRead }))
+        : escapeHtml(t('khatmaNone'))) + '</div>' +
+      progressBarHtml(active ? active.progressPercent : 0, true) +
+      '<button type="button" class="btn btn-light" id="total-add-recitation-btn">' +
+      escapeHtml(recNext) + '</button></div>';
+  }
+  function rangeShortLabel(range) {
+    return Q.surahName(range.surahNumber, state.lang) + ' ' +
+      fmtNum(range.fromAyah) + '–' + fmtNum(range.toAyah);
+  }
+  function sessionActionsHtml(kind, sessionId) {
+    return '<div class="session-actions">' +
+      '<button type="button" class="btn btn-small" data-edit-' + kind + '="' +
+      escapeHtml(sessionId) + '">' + escapeHtml(t('editSession')) + '</button>' +
+      '<button type="button" class="btn btn-small btn-danger" data-delete-' +
+      kind + '="' + escapeHtml(sessionId) + '">' +
+      escapeHtml(t('deleteSession')) + '</button></div>';
   }
   function meta(label, value) {
     return '<span><dt>' + escapeHtml(label) + ':</dt> <dd>' + escapeHtml(value) + '</dd></span>';
@@ -913,6 +1114,7 @@
       var joiner = state.lang === 'ar' ? '\u060c ' : ', ';
       return '<li class="history-item">' +
         '<strong>' + escapeHtml(memorizationRangeLabel(m)) + '</strong>' +
+        ratingBadgeHtml(m.rating) +
         (isRange ? '' :
           '<div>' + escapeHtml(t('lastPosition')) + ': ' +
           escapeHtml(positionLabel(m.lastSurahNumber, m.lastAyah)) + '</div>') +
@@ -923,6 +1125,7 @@
         escapeHtml(t('byTeacher', { name: m.teacherName || '—' })) + '</div>' +
         (m.notes
           ? '<div>' + escapeHtml(t('notes')) + ': ' + escapeHtml(m.notes) + '</div>' : '') +
+        sessionActionsHtml('memorization', m.sessionId) +
         '</li>';
     }).join('') + '</ul>';
   }
@@ -936,7 +1139,7 @@
     return '<ul class="history-list">' + items.map(function (r) {
       return '<li class="history-item"><strong>' +
         escapeHtml(recitationRangeLabel(r)) +
-        '</strong><div class="muted">' +
+        '</strong>' + ratingBadgeHtml(r.rating) + '<div class="muted">' +
         escapeHtml(t('khatmaNumber', { number: fmtNum(numberById[r.khatmaId] || '—') })) +
         ' — ' + escapeHtml(t('juzLabel', { juz: fmtNum(r.juz) })) +
         ' (' + fmtNum(r.progressPercent) + '%)</div>' +
@@ -944,6 +1147,7 @@
         escapeHtml(t('byTeacher', { name: r.teacherName || '—' })) + '</div>' +
         (r.notes
           ? '<div>' + escapeHtml(t('notes')) + ': ' + escapeHtml(r.notes) + '</div>' : '') +
+        sessionActionsHtml('recitation', r.sessionId) +
         '</li>';
     }).join('') + '</ul>';
   }
@@ -1560,6 +1764,37 @@
     return { surahNumber: surah, fromAyah: fromAyah, toAyah: toAyah };
   }
 
+  /** Optional one-tap rating chips; value kept in a hidden input. */
+  function ratingFieldHtml(selected) {
+    var options = [['excellent', 'ratingExcellent'],
+      ['good', 'ratingGood'], ['needs_review', 'ratingNeedsReview']];
+    return '<div><span class="field-label">' +
+      escapeHtml(t('ratingLabel')) + '</span>' +
+      '<input type="hidden" name="rating" value="' +
+      escapeHtml(selected || '') + '">' +
+      '<div class="rating-row">' + options.map(function (o) {
+        return '<button type="button" class="chip" data-rating="' + o[0] +
+          '" aria-pressed="' + (selected === o[0] ? 'true' : 'false') + '">' +
+          (o[0] === 'excellent' ? '⭐ ' : '') + escapeHtml(t(o[1])) +
+          '</button>';
+      }).join('') + '</div></div>';
+  }
+  function bindRating(form) {
+    var input = form.elements.rating;
+    if (!input) return;
+    form.querySelectorAll('[data-rating]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var value = input.value === btn.dataset.rating
+          ? '' : btn.dataset.rating; // tap again to clear
+        input.value = value;
+        form.querySelectorAll('[data-rating]').forEach(function (b) {
+          b.setAttribute('aria-pressed',
+            b.dataset.rating === value ? 'true' : 'false');
+        });
+      });
+    });
+  }
+
   function openStudentForm(student) {
     var isEdit = !!student;
     student = student || {};
@@ -1612,8 +1847,8 @@
       });
   }
 
-  function openMemorizationForm(student) {
-    var sessions = (state.currentProfile &&
+  function openMemorizationForm(student, sessionsOverride) {
+    var sessions = sessionsOverride || (state.currentProfile &&
       state.currentProfile.memorizationSessions) || [];
     var latest = sessions[0];
     // Prefill the next Madani-mushaf page after the last recorded range
@@ -1627,30 +1862,111 @@
       rangeFieldsHtml(start.surahNumber, start.fromAyah, start.toAyah) +
       suggestionHintHtml(suggestion) +
       '<p class="muted">' + escapeHtml(t('memorizationRangeHint')) + '</p>' +
+      ratingFieldHtml('') +
       '<label>' + escapeHtml(t('teacherNotes')) +
       '<textarea name="notes" maxlength="2000"></textarea></label>' +
       '<p class="muted">' + escapeHtml(t('appendOnlyNote')) + '</p></div>',
       async function (form) {
         var range = readRange(form);
         // No date is sent: the server stamps today's date (Asia/Amman)
-        // and returns the updated total; the profile reload shows both.
-        await api('addMemorizationSession', {
+        // and returns the updated total, shown in the success toast.
+        var data = await api('addMemorizationSession', {
           studentId: student.studentId,
           surahNumber: range.surahNumber,
           fromAyah: range.fromAyah,
           toAyah: range.toAyah,
+          rating: form.elements.rating.value || null,
           notes: form.elements.notes.value.trim()
         });
-        toast(t('memorizationSaved'));
+        toast(data.totals
+          ? t('memorizationSavedTotal',
+              { count: fmtNum(data.totals.memorizedAyahs) })
+          : t('memorizationSaved'));
         closeModal();
         openStudentProfile(student.studentId);
       });
     bindRangeHint($('modal-form'));
+    bindRating($('modal-form'));
   }
 
-  function openKhatmaForm(student, khatma) {
+  function openEditMemorizationForm(student, session) {
+    openModal(t('editMemorizationTitle', { name: student.fullName }),
+      t('saveChanges'),
+      '<div class="form-grid">' +
+      rangeFieldsHtml(session.surahNumber || session.lastSurahNumber || 1,
+        session.fromAyah || 1, session.toAyah || session.lastAyah || 1) +
+      ratingFieldHtml(session.rating || '') +
+      '<label>' + escapeHtml(t('teacherNotes')) +
+      '<textarea name="notes" maxlength="2000">' +
+      escapeHtml(session.notes || '') + '</textarea></label></div>',
+      async function (form) {
+        var range = readRange(form);
+        var data = await api('updateMemorizationSession', {
+          sessionId: session.sessionId,
+          surahNumber: range.surahNumber,
+          fromAyah: range.fromAyah,
+          toAyah: range.toAyah,
+          rating: form.elements.rating.value || null,
+          notes: form.elements.notes.value.trim()
+        });
+        toast(t('sessionEditedToast',
+          { count: fmtNum(data.totals.memorizedAyahs) }));
+        closeModal();
+        openStudentProfile(student.studentId);
+      });
+    bindRangeHint($('modal-form'));
+    bindRating($('modal-form'));
+  }
+
+  function openEditRecitationForm(student, session) {
+    openModal(t('editRecitationTitle', { name: student.fullName }),
+      t('saveChanges'),
+      '<div class="form-grid">' +
+      rangeFieldsHtml(session.surahNumber || 1,
+        session.fromAyah || 1, session.toAyah || session.ayah || 1) +
+      ratingFieldHtml(session.rating || '') +
+      '<label>' + escapeHtml(t('teacherNotes')) +
+      '<textarea name="notes" maxlength="2000">' +
+      escapeHtml(session.notes || '') + '</textarea></label></div>',
+      async function (form) {
+        var range = readRange(form);
+        var data = await api('updateRecitationSession', {
+          sessionId: session.sessionId,
+          surahNumber: range.surahNumber,
+          fromAyah: range.fromAyah,
+          toAyah: range.toAyah,
+          rating: form.elements.rating.value || null,
+          notes: form.elements.notes.value.trim()
+        });
+        toast(t('sessionEditedToast',
+          { count: fmtNum(data.totals.readAyahs) }));
+        closeModal();
+        openStudentProfile(student.studentId);
+      });
+    bindRangeHint($('modal-form'));
+    bindRating($('modal-form'));
+  }
+
+  function confirmDeleteSession(student, session, kind) {
+    var label = kind === 'memorization'
+      ? memorizationRangeLabel(session) : recitationRangeLabel(session);
+    openModal(t('deleteSessionTitle'), t('deleteSessionConfirm'),
+      '<p>' + escapeHtml(t('deleteSessionBody', { range: label })) + '</p>',
+      async function () {
+        var data = await api(kind === 'memorization'
+          ? 'deleteMemorizationSession' : 'deleteRecitationSession',
+          { sessionId: session.sessionId });
+        var count = kind === 'memorization'
+          ? data.totals.memorizedAyahs : data.totals.readAyahs;
+        toast(t('sessionDeletedToast', { count: fmtNum(count) }));
+        closeModal();
+        openStudentProfile(student.studentId);
+      });
+  }
+
+  function openKhatmaForm(student, khatma, sessionsOverride) {
     var isUpdate = !!khatma;
-    var sessions = ((state.currentProfile &&
+    var sessions = sessionsOverride || ((state.currentProfile &&
       state.currentProfile.recitationSessions) || []).filter(function (r) {
         return isUpdate && r.khatmaId === khatma.khatmaId;
       });
@@ -1671,6 +1987,7 @@
       rangeFieldsHtml(start.surahNumber, start.fromAyah, start.toAyah) +
       suggestionHintHtml(suggestion) +
       '<p class="muted">' + escapeHtml(t('recitationRangeHint')) + '</p>' +
+      ratingFieldHtml('') +
       '<label>' + escapeHtml(t('teacherNotes')) +
       '<textarea name="notes" maxlength="2000"></textarea></label>' +
       (isUpdate ? '' : '<label class="checkbox-label">' +
@@ -1683,30 +2000,39 @@
         if (isUpdate) {
           // No date is sent: the server stamps today (Asia/Amman) and
           // updates the khatma total from the range union.
-          await api('updateKhatma', {
+          var updated = await api('updateKhatma', {
             khatmaId: khatma.khatmaId,
             expectedVersion: khatma.version,
             surahNumber: range.surahNumber,
             fromAyah: range.fromAyah,
             toAyah: range.toAyah,
+            rating: form.elements.rating.value || null,
             notes: notes
           });
-          toast(t('khatmaSaved'));
+          toast(updated.totals
+            ? t('khatmaSavedTotal',
+                { count: fmtNum(updated.totals.readAyahs) })
+            : t('khatmaSaved'));
         } else {
-          await api('createKhatma', {
+          var created = await api('createKhatma', {
             studentId: student.studentId,
             surahNumber: range.surahNumber,
             fromAyah: range.fromAyah,
             toAyah: range.toAyah,
+            rating: form.elements.rating.value || null,
             notes: notes,
             recordFirstSession: form.elements.recordFirstSession.checked
           });
-          toast(t('khatmaStarted'));
+          toast(created.totals && created.session
+            ? t('khatmaSavedTotal',
+                { count: fmtNum(created.totals.readAyahs) })
+            : t('khatmaStarted'));
         }
         closeModal();
         openStudentProfile(student.studentId);
       });
     bindRangeHint($('modal-form'));
+    bindRating($('modal-form'));
   }
 
   function confirmCompleteKhatma(student, khatma) {
@@ -1767,7 +2093,9 @@
   // ---------- Wiring ----------
   function init() {
     captureInviteToken();
+    state.theme = storedTheme();
     applyLanguage(state.lang, { rerender: false });
+    applyTheme(state.theme);
 
     window.addEventListener('online', function () { $('offline-banner').hidden = true; });
     window.addEventListener('offline', function () { $('offline-banner').hidden = false; });
@@ -1782,8 +2110,13 @@
       navigator.serviceWorker.register('sw.js').catch(function () { /* shell only */ });
     }
 
-    // Android/Chrome install prompt (iOS uses Share -> Add to Home Screen).
+    // Install button always visible in the drawer: Android/Chrome uses
+    // the deferred prompt; iOS (no prompt API) gets Share instructions.
     var deferredInstall = null;
+    var isIos = /iphone|ipad|ipod/i.test(window.navigator.userAgent);
+    var isStandalone = window.matchMedia &&
+      window.matchMedia('(display-mode: standalone)').matches;
+    if (isStandalone) $('install-btn').hidden = true;
     window.addEventListener('beforeinstallprompt', function (event) {
       event.preventDefault();
       deferredInstall = event;
@@ -1792,13 +2125,42 @@
     window.addEventListener('appinstalled', function () {
       deferredInstall = null;
       $('install-btn').hidden = true;
+      $('install-hint').hidden = true;
     });
     $('install-btn').addEventListener('click', async function () {
-      if (!deferredInstall) return;
-      deferredInstall.prompt();
-      await deferredInstall.userChoice;
-      deferredInstall = null;
-      $('install-btn').hidden = true;
+      if (deferredInstall) {
+        deferredInstall.prompt();
+        await deferredInstall.userChoice;
+        deferredInstall = null;
+        return;
+      }
+      var hint = $('install-hint');
+      hint.textContent = t(isIos ? 'installIosHint' : 'installHint');
+      hint.hidden = false;
+    });
+
+    // Drawer + dark mode wiring.
+    $('menu-btn').addEventListener('click', function () {
+      setDrawer(!$('drawer').classList.contains('is-open'));
+    });
+    $('drawer-close').addEventListener('click', function () { setDrawer(false); });
+    $('drawer-scrim').addEventListener('click', function () { setDrawer(false); });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') setDrawer(false);
+    });
+    $('dark-mode-btn').addEventListener('click', function () {
+      applyTheme(state.theme === 'dark' ? 'light' : 'dark');
+    });
+
+    // Filter chips: all / needs follow-up / archive.
+    document.querySelectorAll('[data-filter-chip]').forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        state.studentFilterChip = chip.dataset.filterChip;
+        document.querySelectorAll('[data-filter-chip]').forEach(function (c) {
+          c.classList.toggle('is-active', c === chip);
+        });
+        loadStudents();
+      });
     });
 
     var missing = configMissing();
