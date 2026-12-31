@@ -1,0 +1,7 @@
+# Public frontend-only repo: no secrets, no student data, ever.
+*.key
+*.pem
+.env
+.env.*
+service-account*.json
+.DS_Store
