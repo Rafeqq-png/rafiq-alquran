@@ -4,7 +4,11 @@
  * Security model: this code holds NO secrets. The Google ID token lives in
  * memory only (never localStorage), is sent with every API request, and the
  * Apps Script backend verifies it and authorizes the teacher server-side on
- * every call. An invitation token from the URL is kept in sessionStorage
+ * every call. For remembered sign-in only the teacher's email is stored on
+ * the device as a Google login_hint (no token/credential is ever stored);
+ * One Tap auto-select then mints a fresh token on refresh/reopen until
+ * sign-out, the Google session ends, or site storage is cleared.
+ * An invitation token from the URL is kept in sessionStorage
  * only until accepted, stripped from the address bar immediately, and never
  * stored long-term. The role shown here is display-only; the server
  * re-checks it. No student data is cached on the device (see sw.js).
@@ -22,6 +26,9 @@
 
   var LANG_STORAGE_KEY = 'rafiq-lang';
   var INVITE_STORAGE_KEY = 'rafiq-invite-token';
+  // Remembered sign-in: ONLY the email (a login_hint for Google One Tap
+  // auto-select) is stored — never the ID token or any credential.
+  var REMEMBER_STORAGE_KEY = 'rafiq-remembered-email';
 
   function storedLanguage() {
     try {
@@ -42,6 +49,7 @@
     currentProfile: null,
     currentReport: null, // {type, rows, generatedAt} for CSV/print
     inviteToken: null,
+    autoSignInAttempted: false, // one One Tap prompt per page load, no loops
     theme: 'light',
     studentFilterChip: 'all',
     studentsById: {},
@@ -367,6 +375,26 @@
     });
   }
 
+  // ---------- Remembered sign-in (email hint only, never a token) ----------
+  function rememberedEmail() {
+    try {
+      var saved = window.localStorage.getItem(REMEMBER_STORAGE_KEY);
+      if (saved && saved.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(saved)) {
+        return saved;
+      }
+    } catch (e) { /* private mode etc. — no remembered sign-in */ }
+    return null;
+  }
+  function rememberLogin(email) {
+    if (!email) return;
+    try { window.localStorage.setItem(REMEMBER_STORAGE_KEY, String(email)); }
+    catch (e) { /* ignore: sign-in still works, just not remembered */ }
+  }
+  function forgetRememberedLogin() {
+    try { window.localStorage.removeItem(REMEMBER_STORAGE_KEY); }
+    catch (e) { /* ignore */ }
+  }
+
   async function showSignIn(message, keepMessage) {
     state.lastSignInMessage = keepMessage ? message : message;
     $('app').hidden = true;
@@ -376,20 +404,56 @@
     var errorEl = $('signin-error');
     if (message) { errorEl.textContent = message; errorEl.hidden = false; }
     else errorEl.hidden = true;
+    var statusEl = $('auto-signin-status');
+    if (statusEl) statusEl.hidden = true;
+    // Auto sign-in only on a clean arrival (refresh/reopen): never with an
+    // invitation (the invited account must be chosen explicitly, it may
+    // differ from the remembered one), never after an error/sign-out
+    // message, and at most once per page load so a rejected credential
+    // cannot loop. The Google button below is always the fallback.
+    var hint = rememberedEmail();
+    var diagToggle = $('diagnostic-mode');
+    var bootstrapCodeEl = $('bootstrap-code');
+    var canAutoSignIn = !!hint && !state.inviteToken && !message &&
+      !state.autoSignInAttempted &&
+      !(diagToggle && diagToggle.checked) &&
+      !(bootstrapCodeEl && bootstrapCodeEl.value.trim());
     try {
       await loadGoogleIdentity();
-      window.google.accounts.id.initialize({
+      var initConfig = {
         client_id: config.GOOGLE_CLIENT_ID,
         callback: onCredential,
-        auto_select: false
-      });
+        auto_select: canAutoSignIn,
+        itp_support: true
+      };
+      if (hint) initConfig.login_hint = hint;
+      window.google.accounts.id.initialize(initConfig);
       var button = $('google-signin-button');
       button.innerHTML = '';
       window.google.accounts.id.renderButton(button, {
         theme: 'outline', size: 'large', text: 'signin_with',
         locale: state.lang, width: 280
       });
+      if (canAutoSignIn) {
+        state.autoSignInAttempted = true;
+        if (statusEl) {
+          statusEl.textContent = t('autoSignInTrying');
+          statusEl.hidden = false;
+        }
+        // One Tap with auto_select: Google mints a fresh ID token without
+        // an account picker when its session/conditions allow; otherwise
+        // it may show its own prompt or nothing — the button stays usable.
+        window.google.accounts.id.prompt(function (notification) {
+          if (!statusEl || state.me) return;
+          var notShown = notification &&
+            ((notification.isNotDisplayed && notification.isNotDisplayed()) ||
+             (notification.isSkippedMoment && notification.isSkippedMoment()) ||
+             (notification.isDismissedMoment && notification.isDismissedMoment()));
+          if (notShown) statusEl.textContent = t('autoSignInFallback');
+        });
+      }
     } catch (err) {
+      if (statusEl) statusEl.hidden = true;
       errorEl.textContent = err.message;
       errorEl.hidden = false;
     }
@@ -405,9 +469,8 @@
         // itself is never displayed, stored, or sent anywhere else.
         var diag = await api('authDiagnostic', {});
         state.idToken = null;
-        if (window.google && window.google.accounts) {
-          window.google.accounts.id.disableAutoSelect();
-        }
+        // Diagnostic is one-off: remembered sign-in is left untouched and
+        // auto-select is NOT disabled (that would block the next refresh).
         renderDiagnostic(diag.diagnostic);
         return;
       }
@@ -453,11 +516,17 @@
           err.code === 'INVITATION_EXPIRED' || err.code === 'INVITATION_ALREADY_ACCEPTED') {
         clearInviteToken(); // dead link; email-mismatch keeps it for the right account
       }
+      // Definitive rejection of this account: forget it so refresh does
+      // not auto-retry a sign-in that will always fail. Transient errors
+      // (network/server/auth-unavailable) keep the remembered hint, and
+      // disableAutoSelect is deliberately not called here — it would
+      // block remembered sign-in until the next manual sign-in.
+      if (err.code === 'NOT_INVITED' || err.code === 'INVITATION_REQUIRED' ||
+          err.code === 'ACCOUNT_DISABLED' || err.code === 'IDENTITY_MISMATCH') {
+        forgetRememberedLogin();
+      }
       state.idToken = null;
       state.me = null;
-      if (window.google && window.google.accounts) {
-        window.google.accounts.id.disableAutoSelect();
-      }
       showSignIn(err.message);
     }
   }
@@ -489,6 +558,8 @@
   }
 
   function signOut() {
+    // Explicit sign-out ends remembered sign-in on this device.
+    forgetRememberedLogin();
     if (window.google && window.google.accounts) {
       window.google.accounts.id.disableAutoSelect();
     }
@@ -499,6 +570,9 @@
   }
 
   async function enterApp() {
+    // Successful sign-in (normal, invitation, or bootstrap): remember
+    // only the email hint so refresh/reopen auto-signs-in via One Tap.
+    if (state.me) rememberLogin(state.me.email);
     // Account language wins over the device choice.
     if (state.me && I18n.isSupported(state.me.preferredLanguage) &&
         state.me.preferredLanguage !== state.lang) {
