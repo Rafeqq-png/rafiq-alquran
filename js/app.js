@@ -80,7 +80,10 @@
     bundleCheckedAt: 0,  // last successful version check
     bundleDirty: false,  // a local mutation happened since the bundle
     bundleGeneration: 0, // bumped per local mutation (sync race guard)
+    pendingSessionSaves: 0, // optimistic saves in flight (sync suppressed)
     sessionVerified: false, // server confirmed identity this page load
+    verseIndex: -1,      // home verse/hadith card rotation
+    verseShown: false,   // verse already advanced this page load
     resumeVerifyPromise: null, // background exchange after instant reopen
     syncTimer: null,
     syncListenersBound: false
@@ -705,7 +708,11 @@
   function maybeSyncBundle() {
     // While the reopen exchange is in flight it already carries the
     // bundle; a parallel sync would race its token rotation.
+    // Never race an optimistic session save: a parallel appBootstrap
+    // execution contends with the mutation on Apps Script and, landing
+    // after it, forces yet another full refetch (generation guard).
     if (state.me && !state.resumeVerifyPromise &&
+        !state.pendingSessionSaves &&
         document.visibilityState !== 'hidden') {
       syncBundle({ rerender: true }).catch(function () {
         /* stale bundle stays on screen; next check retries */
@@ -1406,9 +1413,83 @@
     }
   }
 
+
+  // ---------- Home verse/hadith card (approved list, 2027-01-01) ----------
+  // Rotates on each home open (not daily); the source line always says
+  // whether it is a Qur'an verse (surah + ayah) or a hadith (narrator).
+  var VERSE_STORAGE_KEY = 'rafiq-verse-index';
+  var HOME_VERSES = [
+    { kind: 'verse', ar: '﴿وَقُل رَّبِّ زِدْنِي عِلْمًا﴾',
+      en: '“My Lord, increase me in knowledge.”',
+      sourceAr: 'سورة طه · الآية 114', sourceEn: 'Surah Ta-Ha · Verse 114' },
+    { kind: 'verse', ar: '﴿إِنَّ هَٰذَا الْقُرْآنَ يَهْدِي لِلَّتِي هِيَ أَقْوَمُ﴾',
+      en: '“This Qur’an guides to that which is most upright.”',
+      sourceAr: 'سورة الإسراء · الآية 9', sourceEn: 'Surah Al-Isra · Verse 9' },
+    { kind: 'verse', ar: '﴿وَرَتِّلِ الْقُرْآنَ تَرْتِيلًا﴾',
+      en: '“Recite the Qur’an with measured recitation.”',
+      sourceAr: 'سورة المزمل · الآية 4', sourceEn: 'Surah Al-Muzzammil · Verse 4' },
+    { kind: 'verse', ar: '﴿كِتَابٌ أَنزَلْنَاهُ إِلَيْكَ مُبَارَكٌ﴾',
+      en: '“A blessed Book We have revealed to you.”',
+      sourceAr: 'سورة ص · الآية 29', sourceEn: 'Surah Sad · Verse 29' },
+    { kind: 'verse', ar: '﴿إِنَّمَا يَخْشَى اللَّهَ مِنْ عِبَادِهِ الْعُلَمَاءُ﴾',
+      en: '“Only those of His servants who have knowledge fear Allah.”',
+      sourceAr: 'سورة فاطر · الآية 28', sourceEn: 'Surah Fatir · Verse 28' },
+    { kind: 'hadith', ar: '«خيركم من تعلّم القرآن وعلّمه»',
+      en: '“The best of you are those who learn the Qur’an and teach it.”',
+      sourceAr: 'حديث شريف · رواه البخاري', sourceEn: 'Prophetic hadith · Narrated by Al-Bukhari' },
+    { kind: 'hadith', ar: '«اقرؤوا القرآن فإنه يأتي يوم القيامة شفيعاً لأصحابه»',
+      en: '“Read the Qur’an, for it will come on the Day of Resurrection as an intercessor for its companions.”',
+      sourceAr: 'حديث شريف · رواه مسلم', sourceEn: 'Prophetic hadith · Narrated by Muslim' },
+    { kind: 'verse', ar: '﴿فَاذْكُرُونِي أَذْكُرْكُمْ وَاشْكُرُوا لِي وَلَا تَكْفُرُونِ﴾',
+      en: '“Remember Me; I will remember you. Be grateful to Me and do not deny Me.”',
+      sourceAr: 'سورة البقرة · الآية 152', sourceEn: 'Surah Al-Baqarah · Verse 152' },
+    { kind: 'verse', ar: '﴿إِنَّ اللَّهَ مَعَ الصَّابِرِينَ﴾',
+      en: '“Indeed, Allah is with the patient.”',
+      sourceAr: 'سورة البقرة · الآية 153', sourceEn: 'Surah Al-Baqarah · Verse 153' },
+    { kind: 'verse', ar: '﴿وَقُلِ اعْمَلُوا فَسَيَرَى اللَّهُ عَمَلَكُمْ﴾',
+      en: '“Say: Work, for Allah will see your work.”',
+      sourceAr: 'سورة التوبة · الآية 105', sourceEn: 'Surah At-Tawbah · Verse 105' }
+  ];
+  function advanceVerse() {
+    if (state.verseIndex < 0) {
+      var saved = -1;
+      try {
+        saved = parseInt(window.localStorage.getItem(VERSE_STORAGE_KEY), 10);
+      } catch (e) { /* private mode: rotate in memory only */ }
+      state.verseIndex = isFinite(saved) ? saved : -1;
+    }
+    state.verseIndex = (state.verseIndex + 1) % HOME_VERSES.length;
+    state.verseShown = true;
+    try {
+      window.localStorage.setItem(VERSE_STORAGE_KEY, String(state.verseIndex));
+    } catch (e) { /* ignore */ }
+    renderVerseCard();
+  }
+  function renderVerseCard() {
+    var card = $('verse-card');
+    if (!card) return;
+    if (state.verseIndex < 0) { card.hidden = true; return; }
+    var v = HOME_VERSES[state.verseIndex];
+    var ar = state.lang === 'ar';
+    card.innerHTML =
+      '<div class="verse-label">' +
+      escapeHtml(t(v.kind === 'hadith' ? 'hadithLabel' : 'verseLabel')) +
+      '</div><div class="verse-text">' + escapeHtml(ar ? v.ar : v.en) +
+      '</div><div class="verse-source">' +
+      escapeHtml(ar ? v.sourceAr : v.sourceEn) + '</div>';
+    card.hidden = false;
+  }
+
   // ---------- Navigation ----------
   function showView(name) {
+    var previousView = state.currentView;
     state.currentView = name;
+    // Each home open shows the next verse/hadith; background re-renders
+    // and language switches keep the current one.
+    if (name === 'dashboard' &&
+        (previousView !== 'dashboard' || !state.verseShown)) {
+      advanceVerse();
+    }
     ['dashboard', 'students', 'student-profile', 'teachers', 'invitations',
      'reports', 'settings', 'activity']
       .forEach(function (v) { $('view-' + v).hidden = v !== name; });
@@ -1418,6 +1499,17 @@
       tab.classList.toggle('is-active', active);
       if (active) tab.setAttribute('aria-current', 'page');
       else tab.removeAttribute('aria-current');
+    });
+    // Bottom nav mirrors the drawer: profile counts as Students, and
+    // drawer-only screens (invitations/activity/settings) light up More.
+    var bottomActive = name === 'student-profile' ? 'students'
+      : (name === 'invitations' || name === 'activity' ||
+         name === 'settings') ? 'more' : name;
+    document.querySelectorAll('.bottom-nav-item').forEach(function (item) {
+      var active = item.dataset.bottomView === bottomActive;
+      item.classList.toggle('is-active', active);
+      if (active) item.setAttribute('aria-current', 'page');
+      else item.removeAttribute('aria-current');
     });
     hideGlobalError();
     setDrawer(false);
@@ -1587,35 +1679,113 @@
   }
 
   // ---------- Dashboard ----------
+  // Latest memorization + recitation sessions across all students,
+  // straight from the bundle profiles (no extra request). Newest first
+  // by session date, then creation time; capped for the home screen.
+  function recentSessions(limit) {
+    var bundle = state.bundle || {};
+    var names = {};
+    (bundle.students || []).forEach(function (st) {
+      names[st.studentId] = st.fullName;
+    });
+    var sessions = [];
+    Object.keys(bundle.profiles || {}).forEach(function (studentId) {
+      var profile = bundle.profiles[studentId] || {};
+      (profile.memorizationSessions || []).forEach(function (m) {
+        sessions.push({ kind: 'memorization', studentId: studentId,
+          studentName: names[studentId] || '', session: m });
+      });
+      (profile.recitationSessions || []).forEach(function (r) {
+        sessions.push({ kind: 'recitation', studentId: studentId,
+          studentName: names[studentId] || '', session: r });
+      });
+    });
+    sessions.sort(function (x, y) {
+      return String(y.session.sessionDate || '')
+          .localeCompare(String(x.session.sessionDate || '')) ||
+        String(y.session.createdAt || '')
+          .localeCompare(String(x.session.createdAt || ''));
+    });
+    return sessions.slice(0, limit || 5);
+  }
+  function recentSessionsHtml() {
+    var sessions = recentSessions(5);
+    if (!sessions.length) {
+      return '<p class="dashboard-empty">' +
+        escapeHtml(t('recentSessionsEmpty')) + '</p>';
+    }
+    return '<ul class="dashboard-session-list">' + sessions.map(function (item) {
+      var m = item.session;
+      var isMemo = item.kind === 'memorization';
+      var range = isMemo ? memorizationRangeLabel(m)
+        : recitationRangeLabel(m);
+      var initial = (item.studentName || '؟').trim().charAt(0) || '؟';
+      return '<li class="dashboard-session">' +
+        '<span class="dashboard-avatar" aria-hidden="true">' +
+        escapeHtml(initial) + '</span>' +
+        '<div class="dashboard-session-main">' +
+        '<div class="dashboard-session-head">' +
+        '<button type="button" class="recent-session-student" ' +
+        'data-student-id="' + escapeHtml(item.studentId) + '">' +
+        escapeHtml(item.studentName || '—') + '</button>' +
+        '<span class="badge' + (isMemo ? '' : ' session-recitation') + '">' +
+        escapeHtml(t(isMemo ? 'sessionKindMemorization'
+          : 'sessionKindRecitation')) + '</span>' +
+        ratingBadgeHtml(m.rating) + '</div>' +
+        '<div class="dashboard-session-range">' + escapeHtml(range) + '</div>' +
+        '<div class="dashboard-session-meta">' + fmtDate(m.sessionDate) +
+        ' · ' + escapeHtml(t('byTeacher', { name: m.teacherName || '—' })) +
+        '</div></div></li>';
+    }).join('') + '</ul>';
+  }
   function renderDashboard(data) {
+    renderVerseCard();
     var container = $('dashboard-content');
     // Background refresh must not wipe a half-typed quick search.
     var prevSearch = $('quick-search-input');
     var prevSearchValue = prevSearch ? prevSearch.value : '';
     var s = data.stats;
+    var needs = data.needsFollowUpStudents || [];
+    // Cleaner dashboard (2027-01-01): one summary strip, one action row,
+    // attention only when needed, then latest sessions. Activity stays
+    // in المزيد, so it is not duplicated here.
     container.innerHTML =
-      '<div class="stats-grid">' +
-      statCard(s.totalStudents, t('statTotalStudents')) +
-      statCard(s.totalTeachers, t('statTotalTeachers')) +
-      statCard(s.activeStudents, t('statActiveStudents')) +
-      statCard(s.needsFollowUp, t('statNeedsFollowUp'), true) +
-      statCard(s.archivedStudents || 0, t('statArchivedStudents')) +
-      '</div>' +
-      '<div class="card"><h3 class="section-title">' + escapeHtml(t('quickSearchTitle')) + '</h3>' +
-      '<form id="quick-search" class="form-grid"><label>' + escapeHtml(t('quickSearchLabel')) +
-      '<input type="search" id="quick-search-input" placeholder="' +
-      escapeHtml(t('quickSearchPlaceholder')) + '"></label>' +
-      '<div><button type="submit" class="btn btn-primary">' + escapeHtml(t('search')) +
-      '</button></div></form></div>' +
-      '<div class="card"><h3 class="section-title">' + escapeHtml(t('needsFollowUpTitle')) +
-      '<span class="muted">' + escapeHtml(t('needsFollowUpHint', { days: fmtNum(data.followUpDays) })) +
-      '</span></h3>' +
-      (data.needsFollowUpStudents.length
-        ? '<ul class="student-list">' + data.needsFollowUpStudents.map(studentCardHtml).join('') + '</ul>'
-        : '<p class="empty-state">' + escapeHtml(t('needsFollowUpEmpty')) + '</p>') +
-      '</div>' +
-      '<div class="card"><h3 class="section-title">' + escapeHtml(t('recentUpdates')) + '</h3>' +
-      activityListHtml(data.recentActivity) + '</div>';
+      '<section class="dashboard-summary" aria-label="' +
+      escapeHtml(t('dashboardTitle')) + '">' +
+      summaryMetric(s.totalStudents, t('statTotalStudents')) +
+      summaryMetric(s.activeStudents, t('statActiveStudents')) +
+      summaryMetric(s.totalTeachers, t('statTotalTeachers')) +
+      summaryMetric(s.needsFollowUp, t('statNeedsFollowUp'),
+        s.needsFollowUp > 0) +
+      '<div class="dashboard-summary-foot">' +
+      escapeHtml(t('statArchivedStudents')) + ': ' +
+      fmtNum(s.archivedStudents || 0) + '</div></section>' +
+      (needs.length
+        ? '<section class="card dashboard-attention needs-followup-card">' +
+          '<div class="dashboard-section-head"><h3>' +
+          escapeHtml(t('needsFollowUpTitle')) +
+          ' <span class="badge attention">' + fmtNum(needs.length) +
+          '</span></h3><span>' +
+          escapeHtml(t('needsFollowUpHint',
+            { days: fmtNum(data.followUpDays) })) + '</span></div>' +
+          '<ul class="student-list">' +
+          needs.map(studentCardHtml).join('') + '</ul></section>'
+        : '<p class="dashboard-clear"><span aria-hidden="true">✓</span> ' +
+          escapeHtml(t('needsFollowUpEmpty')) + '</p>') +
+      '<div class="dashboard-actions">' +
+      '<form id="quick-search" class="quick-search-row" role="search">' +
+      '<input type="search" id="quick-search-input" aria-label="' +
+      escapeHtml(t('quickSearchLabel')) + '" placeholder="' +
+      escapeHtml(t('quickSearchPlaceholder')) + '">' +
+      '<button type="submit" class="btn btn-primary">' +
+      escapeHtml(t('search')) + '</button></form>' +
+      '<button type="button" id="dashboard-add-student-btn" ' +
+      'class="btn btn-primary dashboard-add-student">+ ' +
+      escapeHtml(t('addStudent')) + '</button></div>' +
+      '<section class="card dashboard-recent">' +
+      '<div class="dashboard-section-head"><h3>' +
+      escapeHtml(t('recentSessionsTitle')) + '</h3></div>' +
+      recentSessionsHtml() + '</section>';
     bindStudentCards(container);
     if (prevSearchValue) $('quick-search-input').value = prevSearchValue;
     $('quick-search').addEventListener('submit', function (e) {
@@ -1623,6 +1793,9 @@
       $('filter-search').value = $('quick-search-input').value.trim();
       showView('students');
       loadStudents();
+    });
+    $('dashboard-add-student-btn').addEventListener('click', function () {
+      openStudentForm(null);
     });
   }
   async function loadDashboard() {
@@ -1647,10 +1820,11 @@
       showGlobalError(err.message, loadDashboard);
     }
   }
-  function statCard(value, label, attention) {
-    return '<div class="stat-card' + (attention ? ' attention' : '') + '">' +
-      '<div class="stat-value">' + fmtNum(value) + '</div>' +
-      '<div class="stat-label">' + escapeHtml(label) + '</div></div>';
+  function summaryMetric(value, label, attention) {
+    return '<div class="dashboard-metric' +
+      (attention ? ' is-attention' : '') + '">' +
+      '<strong>' + fmtNum(value) + '</strong>' +
+      '<span>' + escapeHtml(label) + '</span></div>';
   }
 
   // ---------- Students list ----------
@@ -1752,85 +1926,93 @@
   function renderProfile(data) {
     var st = data.student;
     var a = data.achievement || {};
-    var joiner = state.lang === 'ar' ? '\u060c ' : ', ';
     var archiveBtn = st.status === 'archived'
       ? (state.me.role === 'admin'
-        ? '<button type="button" class="btn" id="archive-student-btn">' +
+        ? '<button type="button" class="btn btn-small" id="archive-student-btn">' +
           escapeHtml(t('unarchiveStudent')) + '</button>' : '')
-      : '<button type="button" class="btn" id="archive-student-btn">' +
+      : '<button type="button" class="btn btn-small" id="archive-student-btn">' +
         escapeHtml(t('archiveStudent')) + '</button>';
+    var initial = Array.from(String(st.fullName || '?').trim())[0] || '?';
+    var facts = [
+      st.age == null ? '' : t('age') + ' ' + fmtNum(st.age),
+      st.schoolGrade || '',
+      t('registrationDate') + ' ' + fmtDate(st.registrationDate),
+      t('lastUpdate') + ' ' + fmtDateTime(st.lastActivityAt)
+    ].filter(Boolean);
     $('profile-content').innerHTML =
-      '<div class="card">' +
-      '<div class="card-top"><h2 class="view-title" id="profile-title">' +
-      escapeHtml(st.fullName) + '</h2><span>' + statusBadge(st.status) + '</span></div>' +
-      '<dl class="meta-grid">' +
-      meta(t('profileId'), st.studentId) +
-      meta(t('age'), st.age == null ? '—' : fmtNum(st.age)) +
-      meta(t('schoolGrade'), st.schoolGrade || '—') +
-      meta(t('registrationDate'), fmtDate(st.registrationDate)) +
-      meta(t('followingTeachers'),
-        (a.followingTeacherNames || []).join(joiner) || t('noFollowingTeachers')) +
-      meta(t('lastUpdate'), fmtDateTime(st.lastActivityAt)) +
-      '</dl>' +
+      '<section class="profile-hero">' +
+      '<div class="profile-identity"><div class="profile-avatar" aria-hidden="true">' +
+      escapeHtml(initial) + '</div><div class="profile-heading">' +
+      '<h2 class="view-title" id="profile-title">' + escapeHtml(st.fullName) +
+      '</h2><div class="profile-facts">' + facts.map(function (fact) {
+        return '<span>' + escapeHtml(fact) + '</span>';
+      }).join('') + '</div></div>' + statusBadge(st.status) + '</div>' +
       (st.generalNotes
-        ? '<p><strong>' + escapeHtml(t('generalNotes')) + ':</strong> ' +
-          escapeHtml(st.generalNotes) + '</p>' : '') +
-      '<div class="card-actions"><button type="button" class="btn" id="edit-student-btn">' +
-      escapeHtml(t('editStudent')) + '</button>' + archiveBtn + '</div></div>' +
+        ? '<p class="profile-notes">' + escapeHtml(st.generalNotes) + '</p>' : '') +
+      '<div class="profile-actions"><button type="button" class="btn btn-small" id="edit-student-btn">' +
+      escapeHtml(t('editStudent')) + '</button>' + archiveBtn + '</div></section>' +
 
-      totalCardsHtml(data) +
-
-      '<div class="card"><h3 class="section-title">' +
-      escapeHtml(t('achievementTitle')) + '</h3>' +
-      '<dl class="meta-grid">' +
-      meta(t('memorizedSurahCount'), fmtNum(a.memorizedSurahCount || 0)) +
-      meta(t('memorizedAyahs'), fmtNum(a.memorizedAyahs || 0)) +
-      meta(t('memorizedAjzaApprox'), fmtNum(a.memorizedAjzaApprox || 0)) +
-      meta(t('memorizedPercent'), fmtNum(a.memorizedPercent || 0) + '%') +
-      meta(t('fullyMemorizedAjza'), fmtNum(a.fullyMemorizedAjza || 0)) +
-      meta(t('completedKhatmasCount'), fmtNum(a.completedKhatmas || 0)) +
-      meta(t('lastMemorizationPosition'), a.lastMemorizationPosition
+      '<section class="card profile-section"><div class="profile-section-head"><h3>' +
+      escapeHtml(t('achievementTitle')) + '</h3><span class="profile-section-note">' +
+      escapeHtml(t('totalSessions')) + ': ' + fmtNum(a.totalSessions || 0) +
+      '</span></div>' + totalCardsHtml(data) +
+      '<div class="achievement-grid">' +
+      achievementStat(fmtNum(a.memorizedSurahCount || 0), t('memorizedSurahCount')) +
+      achievementStat(fmtNum(a.memorizedAjzaApprox || 0), t('memorizedAjzaApprox')) +
+      achievementStat(fmtNum(a.fullyMemorizedAjza || 0), t('fullyMemorizedAjza')) +
+      achievementStat(fmtNum(a.completedKhatmas || 0), t('completedKhatmasCount')) +
+      '</div><div class="profile-positions">' +
+      profilePosition(t('lastMemorizationPosition'), a.lastMemorizationPosition
         ? positionLabel(a.lastMemorizationPosition.surahNumber,
             a.lastMemorizationPosition.ayah) : '—') +
-      meta(t('lastRecitationPosition'), a.lastRecitationPosition &&
+      profilePosition(t('lastRecitationPosition'), a.lastRecitationPosition &&
           a.lastRecitationPosition.surahNumber
-        ? recitationRangeLabel(a.lastRecitationPosition) + ' — ' +
-          t('khatmaReadAyahs', {
-            count: fmtNum(a.lastRecitationPosition.readAyahs || 0)
-          }) + ' (' + fmtNum(a.lastRecitationPosition.progressPercent) + '%)'
+        ? recitationRangeLabel(a.lastRecitationPosition) + ' · ' +
+          fmtNum(a.lastRecitationPosition.progressPercent) + '%'
         : '—') +
-      meta(t('totalSessions'), fmtNum(a.totalSessions || 0)) +
-      meta(t('memorizationSessionsCount'), fmtNum(a.memorizationSessions || 0)) +
-      meta(t('recitationSessionsCount'), fmtNum(a.recitationSessions || 0)) +
-      meta(t('followingTeachers'),
-        (a.followingTeacherNames || []).join(joiner) || t('noFollowingTeachers')) +
-      '</dl></div>' +
+      '</div></section>' +
 
-      '<div class="card"><h3 class="section-title">' +
-      escapeHtml(t('perTeacherTitle')) + '</h3>' +
-      perTeacherHtml(data.perTeacher) + '</div>' +
+      '<section class="card profile-section"><div class="profile-section-head"><h3>' +
+      escapeHtml(t('perTeacherTitle')) + '</h3></div>' +
+      perTeacherHtml(data.perTeacher) + '</section>' +
 
-      '<div class="card"><h3 class="section-title">' + escapeHtml(t('memorizationTitle')) +
-      '<button type="button" class="btn btn-primary btn-small" id="add-memorization-btn">' +
-      escapeHtml(t('addMemorization')) + '</button></h3>' +
+      '<section class="card profile-section profile-history">' +
+      '<div class="profile-tabs" role="tablist" aria-label="' +
+      escapeHtml(t('profileHistory')) + '">' +
+      profileTab('memorization', t('sessionKindMemorization'), true) +
+      profileTab('recitation', t('sessionKindRecitation'), false) +
+      profileTab('activity', t('activityTitle'), false) + '</div>' +
+      '<div class="profile-tab-panel" data-profile-panel="memorization" role="tabpanel">' +
+      '<div class="profile-panel-head"><h3>' + escapeHtml(t('memorizationTitle')) +
+      '</h3><button type="button" class="btn btn-primary btn-small" id="add-memorization-btn">+ ' +
+      escapeHtml(t('addMemorization')) + '</button></div>' +
       memorizationHistoryHtml(data.memorizationSessions) + '</div>' +
+      '<div class="profile-tab-panel" data-profile-panel="recitation" role="tabpanel" hidden>' +
+      '<div class="profile-panel-head"><h3>' + escapeHtml(t('khatmasTitle')) +
+      '</h3><button type="button" class="btn btn-primary btn-small" id="add-khatma-btn">+ ' +
+      escapeHtml(t('addKhatma')) + '</button></div>' +
+      khatmasHtml(data.recitation, data.recitationSessions) +
+      '<h4 class="profile-subhead">' + escapeHtml(t('recitationSessionsTitle')) +
+      '</h4>' + recitationSessionsHtml(data.recitationSessions, data.recitation) +
+      '</div>' +
+      '<div class="profile-tab-panel" data-profile-panel="activity" role="tabpanel" hidden>' +
+      '<div class="profile-panel-head"><h3>' + escapeHtml(t('timelineTitle')) +
+      '</h3></div>' + timelineHtml(data) +
+      '<h4 class="profile-subhead">' + escapeHtml(t('activityTitle')) + '</h4>' +
+      activityListHtml(data.activity) + '</div></section>';
 
-      '<div class="card"><h3 class="section-title">' + escapeHtml(t('khatmasTitle')) +
-      '<button type="button" class="btn btn-primary btn-small" id="add-khatma-btn">' +
-      escapeHtml(t('addKhatma')) + '</button></h3>' +
-      khatmasHtml(data.recitation, data.recitationSessions) + '</div>' +
-
-      '<div class="card"><h3 class="section-title">' +
-      escapeHtml(t('recitationSessionsTitle')) + '</h3>' +
-      recitationSessionsHtml(data.recitationSessions, data.recitation) + '</div>' +
-
-      '<div class="card"><h3 class="section-title">' +
-      escapeHtml(t('timelineTitle')) + '</h3>' +
-      timelineHtml(data) + '</div>' +
-
-      '<div class="card"><h3 class="section-title">' + escapeHtml(t('activityTitle')) + '</h3>' +
-      activityListHtml(data.activity) + '</div>';
-
+    document.querySelectorAll('[data-profile-tab]').forEach(function (tab) {
+      tab.addEventListener('click', function () {
+        document.querySelectorAll('[data-profile-tab]').forEach(function (item) {
+          var active = item === tab;
+          item.classList.toggle('is-active', active);
+          item.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        document.querySelectorAll('[data-profile-panel]').forEach(function (panel) {
+          panel.hidden = panel.dataset.profilePanel !== tab.dataset.profileTab;
+        });
+      });
+    });
     $('edit-student-btn').addEventListener('click', function () { openStudentForm(st); });
     var archiveEl = $('archive-student-btn');
     if (archiveEl) archiveEl.addEventListener('click', function () {
@@ -1895,6 +2077,21 @@
     });
   }
 
+  function achievementStat(value, label) {
+    return '<div class="achievement-stat"><strong>' + escapeHtml(value) +
+      '</strong><span>' + escapeHtml(label) + '</span></div>';
+  }
+  function profilePosition(label, value) {
+    return '<div class="profile-position"><span>' + escapeHtml(label) +
+      '</span><strong>' + escapeHtml(value) + '</strong></div>';
+  }
+  function profileTab(id, label, active) {
+    return '<button type="button" role="tab" class="profile-tab' +
+      (active ? ' is-active' : '') + '" data-profile-tab="' + id +
+      '" aria-selected="' + (active ? 'true' : 'false') + '">' +
+      escapeHtml(label) + '</button>';
+  }
+
   /** Prominent memorization + khatma totals with next-page add buttons. */
   function totalCardsHtml(data) {
     var a = data.achievement || {};
@@ -1923,7 +2120,7 @@
           a.lastMemorizationPosition.ayah) : '—';
     var lastRead = recSessions[0]
       ? recitationRangeLabel(recSessions[0]) : '—';
-    return '<div class="total-card memorization">' +
+    return '<div class="profile-progress-grid"><div class="total-card memorization">' +
       '<div class="total-label">' + escapeHtml(t('memorizationTotalTitle')) + '</div>' +
       '<div class="total-value">' +
       escapeHtml(t('ayahsCount', { count: fmtNum(a.memorizedAyahs || 0) })) + '</div>' +
@@ -1947,7 +2144,7 @@
         : escapeHtml(t('khatmaNone'))) + '</div>' +
       progressBarHtml(active ? active.progressPercent : 0, true) +
       '<button type="button" class="btn btn-light" id="total-add-recitation-btn">' +
-      escapeHtml(recNext) + '</button></div>';
+      escapeHtml(recNext) + '</button></div></div>';
   }
   function rangeShortLabel(range) {
     return Q.surahName(range.surahNumber, state.lang) + ' ' +
@@ -1988,27 +2185,38 @@
 
   function perTeacherHtml(items) {
     if (!items || !items.length) {
-      return '<p class="empty-state">' + escapeHtml(t('perTeacherEmpty')) + '</p>';
+      return '<p class="empty-state profile-empty">' + escapeHtml(t('perTeacherEmpty')) + '</p>';
     }
-    return '<ul class="history-list">' + items.map(function (b) {
-      return '<li class="history-item"><strong>' + escapeHtml(b.teacherName || '—') +
-        '</strong><dl class="meta-grid">' +
-        meta(t('totalSessions'), fmtNum(b.totalSessions)) +
-        meta(t('memorizationSessionsCount'), fmtNum(b.memorizationSessions)) +
-        meta(t('recitationSessionsCount'), fmtNum(b.recitationSessions)) +
-        meta(t('lastSessionDate'), fmtDate(b.lastSessionDate)) +
-        (b.memorizedAyahs != null
-          ? meta(t('memorizedAyahs'), fmtNum(b.memorizedAyahs)) : '') +
-        (b.recitationAyahs != null
-          ? meta(t('recitationAyahs'), fmtNum(b.recitationAyahs)) : '') +
-        meta(t('lastMemorizationPosition'), b.latestMemorization
+    return '<div class="teacher-progress-list">' + items.map(function (b) {
+      var initial = Array.from(String(b.teacherName || '?').trim())[0] || '?';
+      var metrics = [
+        t('sessionKindMemorization') + ' ' + fmtNum(b.memorizationSessions || 0),
+        t('sessionKindRecitation') + ' ' + fmtNum(b.recitationSessions || 0)
+      ];
+      if (b.memorizedAyahs != null) {
+        metrics.push(t('memorizedAyahs') + ' ' + fmtNum(b.memorizedAyahs));
+      }
+      if (b.recitationAyahs != null) {
+        metrics.push(t('recitationAyahs') + ' ' + fmtNum(b.recitationAyahs));
+      }
+      return '<article class="teacher-progress">' +
+        '<div class="teacher-progress-head"><span class="teacher-avatar" aria-hidden="true">' +
+        escapeHtml(initial) + '</span><div><strong>' +
+        escapeHtml(b.teacherName || '—') + '</strong><span>' +
+        escapeHtml(t('lastSessionDate')) + ' · ' + fmtDate(b.lastSessionDate) +
+        '</span></div><span class="teacher-session-count">' +
+        fmtNum(b.totalSessions || 0) + ' ' + escapeHtml(t('sessionCountLabel')) +
+        '</span></div><div class="teacher-metrics">' + metrics.map(function (metric) {
+          return '<span>' + escapeHtml(metric) + '</span>';
+        }).join('') + '</div><div class="teacher-positions">' +
+        profilePosition(t('lastMemorizationPosition'), b.latestMemorization
           ? positionLabel(b.latestMemorization.lastSurahNumber,
               b.latestMemorization.lastAyah) : '—') +
-        meta(t('lastRecitationPosition'), b.latestRecitation
+        profilePosition(t('lastRecitationPosition'), b.latestRecitation
           ? recitationRangeLabel(b.latestRecitation) +
             ' (' + fmtNum(b.latestRecitation.progressPercent) + '%)' : '—') +
-        '</dl></li>';
-    }).join('') + '</ul>';
+        '</div></article>';
+    }).join('') + '</div>';
   }
 
   function timelineHtml(data) {
@@ -2053,7 +2261,7 @@
       var surahs = isRange ? []
         : Q.surahNames(m.memorizedSurahNumbers || [], state.lang);
       var joiner = state.lang === 'ar' ? '\u060c ' : ', ';
-      return '<li class="history-item">' +
+      return '<li class="history-item session-row">' +
         '<strong>' + escapeHtml(memorizationRangeLabel(m)) + '</strong>' +
         ratingBadgeHtml(m.rating) +
         (isRange ? '' :
@@ -2078,7 +2286,7 @@
     var numberById = {};
     (khatmas || []).forEach(function (k) { numberById[k.khatmaId] = k.khatmaNumber; });
     return '<ul class="history-list">' + items.map(function (r) {
-      return '<li class="history-item"><strong>' +
+      return '<li class="history-item session-row"><strong>' +
         escapeHtml(recitationRangeLabel(r)) +
         '</strong>' + ratingBadgeHtml(r.rating) + '<div class="muted">' +
         escapeHtml(t('khatmaNumber', { number: fmtNum(numberById[r.khatmaId] || '—') })) +
@@ -2110,7 +2318,7 @@
           '<button type="button" class="btn btn-small" data-complete-khatma="' +
           escapeHtml(k.khatmaId) + '">' + escapeHtml(t('completeKhatma')) + '</button></div>'
         : '<span class="badge">' + escapeHtml(t('khatmaCompletedBadge')) + ' ✓</span>';
-      return '<li class="history-item">' +
+      return '<li class="history-item khatma-row">' +
         '<strong>' + escapeHtml(t('khatmaNumber', { number: fmtNum(k.khatmaNumber) })) +
         '</strong> ' + actions +
         '<div>' + escapeHtml(t('khatmaReadAyahs', {
@@ -2878,6 +3086,7 @@
         };
         var patched = patchBundleSession('memorization',
           student.studentId, optimistic, {});
+        state.pendingSessionSaves++;
         closeModal();
         openStudentProfile(student.studentId);
         toast(t('sessionSaving'));
@@ -2919,6 +3128,8 @@
           openStudentProfile(student.studentId);
           openMemorizationForm(student, null,
             { range: range, rating: rating, notes: notes });
+        } finally {
+          state.pendingSessionSaves--;
         }
       });
     bindRangeHint($('modal-form'));
@@ -3087,6 +3298,7 @@
           { khatma: optimisticKhatma,
             totals: { readAyahs: readAyahs,
               progressPercent: optimistic.progressPercent } });
+        state.pendingSessionSaves++;
         closeModal();
         openStudentProfile(student.studentId);
         toast(t('sessionSaving'));
@@ -3139,6 +3351,8 @@
           openStudentProfile(student.studentId);
           openKhatmaForm(student, khatma, null,
             { range: range, rating: rating, notes: notes });
+        } finally {
+          state.pendingSessionSaves--;
         }
       });
     bindRangeHint($('modal-form'));
@@ -3216,7 +3430,21 @@
 
     if ('serviceWorker' in navigator) {
       // Relative path: scope follows the GitHub Pages project subpath.
-      navigator.serviceWorker.register('sw.js').catch(function () { /* shell only */ });
+      // Stale-while-revalidate serves the OLD shell on the first load
+      // after a deploy (?v= cannot bust the SW cache: ignoreSearch),
+      // so a fix looked "still slow" until a second open. When a new
+      // worker takes control, reload once to run the new shell now.
+      var hadController = !!navigator.serviceWorker.controller;
+      var swReloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange',
+        function () {
+          if (!hadController || swReloaded) return;
+          swReloaded = true;
+          window.location.reload();
+        });
+      navigator.serviceWorker.register('sw.js')
+        .then(function (reg) { if (reg) reg.update(); })
+        .catch(function () { /* shell only */ });
     }
 
     // Install button always visible in the drawer: Android/Chrome uses
@@ -3282,16 +3510,25 @@
       return;
     }
 
+    function navigateTo(view) {
+      showView(view);
+      if (view === 'dashboard') loadDashboard();
+      if (view === 'students') loadStudents();
+      if (view === 'teachers') loadTeachers();
+      if (view === 'invitations') loadInvitations();
+      if (view === 'reports') renderReportsView();
+      if (view === 'settings') loadSettings();
+      if (view === 'activity') loadActivity();
+    }
     document.querySelectorAll('.nav-tab').forEach(function (tab) {
       tab.addEventListener('click', function () {
-        showView(tab.dataset.view);
-        if (tab.dataset.view === 'dashboard') loadDashboard();
-        if (tab.dataset.view === 'students') loadStudents();
-        if (tab.dataset.view === 'teachers') loadTeachers();
-        if (tab.dataset.view === 'invitations') loadInvitations();
-        if (tab.dataset.view === 'reports') renderReportsView();
-        if (tab.dataset.view === 'settings') loadSettings();
-        if (tab.dataset.view === 'activity') loadActivity();
+        navigateTo(tab.dataset.view);
+      });
+    });
+    document.querySelectorAll('.bottom-nav-item').forEach(function (item) {
+      item.addEventListener('click', function () {
+        if (item.dataset.bottomView === 'more') { setDrawer(true); return; }
+        navigateTo(item.dataset.bottomView);
       });
     });
     $('signout-btn').addEventListener('click', signOut);

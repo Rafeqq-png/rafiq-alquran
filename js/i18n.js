@@ -84,6 +84,10 @@
     ['signOut', 'تسجيل الخروج', 'Sign out'],
     ['installApp', 'تثبيت التطبيق', 'Install app'],
     ['navDashboard', 'لوحة المتابعة', 'Dashboard'],
+    ['navHome', 'الرئيسية', 'Home'],
+    ['navMore', 'المزيد', 'More'],
+    ['verseLabel', 'آية من القرآن', 'Verse from the Qur’an'],
+    ['hadithLabel', 'حديث شريف', 'Prophetic hadith'],
     ['navStudents', 'الطلاب', 'Students'],
     ['navTeachers', 'المعلمون', 'Teachers'],
     ['navInvitations', 'الدعوات', 'Invitations'],
@@ -140,6 +144,7 @@
 
     // Dashboard
     ['dashboardTitle', 'لوحة المتابعة', 'Dashboard'],
+    ['dashboardSubtitle', 'نظرة سريعة على الطلاب والمتابعة', 'A quick view of students and follow-up'],
     ['statTotalStudents', 'إجمالي الطلاب', 'Total students'],
     ['statTotalTeachers', 'إجمالي المعلمين', 'Total teachers'],
     ['statActiveStudents', 'الطلاب النشطون', 'Active students'],
@@ -152,6 +157,10 @@
     ['needsFollowUpHint', 'طلاب نشطون لم تُحدَّث بياناتهم منذ {days} يومًا أو أكثر.', 'Active students not updated for {days} days or more.'],
     ['needsFollowUpEmpty', 'لا يوجد طلاب يحتاجون إلى متابعة الآن. أحسنت!', 'No students need follow-up right now. Well done!'],
     ['recentUpdates', 'آخر التحديثات', 'Recent updates'],
+    ['recentSessionsTitle', 'آخر الجلسات', 'Recent sessions'],
+    ['recentSessionsEmpty', 'لا توجد جلسات مسجلة بعد.', 'No sessions recorded yet.'],
+    ['sessionKindMemorization', 'حفظ', 'Memorization'],
+    ['sessionKindRecitation', 'تلاوة', 'Recitation'],
 
     // Students list and filters
     ['studentsTitle', 'الطلاب', 'Students'],
@@ -445,6 +454,7 @@
     ['recitationSessionsCount', 'جلسات التلاوة', 'Recitation sessions'],
     ['sessionCountLabel', 'الجلسات', 'Sessions'],
     ['perTeacherTitle', 'التقدم مع كل أستاذ', 'Progress with each teacher'],
+    ['profileHistory', 'سجل الطالب', 'Student history'],
     ['perTeacherEmpty', 'لا توجد جلسات مسجلة بعد.', 'No sessions recorded yet.'],
     ['lastSessionDate', 'آخر جلسة', 'Last session'],
     ['timelineTitle', 'سجل التطور عبر الزمن', 'Progress timeline'],
