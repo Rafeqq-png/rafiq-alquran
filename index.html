@@ -53,9 +53,11 @@
   <!-- Google sign-in (also the invitation landing screen) -->
   <section id="signin-screen" class="center-screen" hidden aria-labelledby="signin-title">
     <div class="setup-card auth-shell signin-shell">
-      <div class="auth-logo"><img class="brand-icon" src="icons/icon-512.png" alt="" width="104" height="104"></div>
-      <h1 id="signin-title" data-i18n="appName">رفيق القرآن</h1>
-      <p class="auth-tagline" data-i18n="signInTagline">متابعة حفظ وتلاوة الطلاب</p>
+      <div class="auth-hero">
+        <div class="auth-logo"><img class="brand-icon" src="icons/icon-512.png" alt="" width="104" height="104"></div>
+        <h1 id="signin-title" data-i18n="appName">رفيق القرآن</h1>
+        <p class="auth-tagline" data-i18n="signInTagline">متابعة حفظ وتلاوة الطلاب</p>
+      </div>
       <div class="verse-card auth-verse-card">
         <div class="verse-label" data-i18n="verseLabel">آية من القرآن</div>
         <div class="verse-text" data-i18n="signInVerseText">﴿وَقُل رَّبِّ زِدْنِي عِلْمًا﴾</div>
@@ -122,50 +124,53 @@
     <div id="drawer-scrim" class="drawer-scrim" hidden></div>
     <aside id="drawer" class="drawer" aria-hidden="true"
       data-i18n-aria="mainNavLabel" aria-label="التنقل الرئيسي">
+      <div class="drawer-title-block">
+        <h2 class="view-title" data-i18n="navMore">المزيد</h2>
+        <p class="view-subtitle" data-i18n="moreSubtitle">الإدارة والإعدادات</p>
+        <button id="drawer-close" type="button" class="btn btn-ghost btn-small drawer-close-btn"
+          data-i18n-aria="close" aria-label="إغلاق">✕</button>
+      </div>
       <div class="drawer-head">
+        <span id="drawer-avatar" class="drawer-avatar" aria-hidden="true">خ</span>
         <div>
           <strong id="drawer-user"></strong>
           <span id="drawer-role" class="muted"></span>
         </div>
-        <img id="drawer-avatar" class="drawer-brand-icon" src="icons/icon-192.png" alt="" width="40" height="40">
-        <button id="drawer-close" type="button" class="btn btn-ghost btn-small"
-          data-i18n-aria="close" aria-label="إغلاق">✕</button>
       </div>
       <nav class="drawer-nav">
-        <button type="button" class="nav-tab" data-view="students">
-          <span data-i18n="navStudents">الطلاب</span>
-        </button>
-        <button type="button" class="nav-tab" data-view="dashboard">
-          <span data-i18n="navDashboard">لوحة المتابعة</span>
-        </button>
-        <button type="button" class="nav-tab" data-view="teachers">
-          <span data-i18n="navTeachers">المعلمون</span>
-        </button>
         <button type="button" class="nav-tab" data-view="invitations" id="nav-invitations" hidden>
-          <span data-i18n="navInvitations">الدعوات</span>
-        </button>
-        <button type="button" class="nav-tab" data-view="reports">
-          <span data-i18n="navReports">التقارير</span>
+          <span class="drawer-icon tone-green" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5.5" width="18" height="13" rx="2"/><path d="m3.5 7 8.5 6 8.5-6"/></svg></span>
+          <span class="drawer-item-text" data-i18n="navInvitations">الدعوات</span>
+          <span class="drawer-chevron" aria-hidden="true">‹</span>
         </button>
         <button type="button" class="nav-tab" data-view="activity">
-          <span data-i18n="navActivity">سجل النشاط</span>
+          <span class="drawer-icon tone-cream" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></span>
+          <span class="drawer-item-text" data-i18n="navActivity">سجل النشاط</span>
+          <span class="drawer-chevron" aria-hidden="true">‹</span>
         </button>
         <button type="button" class="nav-tab" data-view="settings" id="nav-settings" hidden>
-          <span data-i18n="navSettings">الإعدادات</span>
+          <span class="drawer-icon tone-green" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg></span>
+          <span class="drawer-item-text" data-i18n="navSettings">الإعدادات</span>
+          <span class="drawer-chevron" aria-hidden="true">‹</span>
         </button>
         <label class="drawer-row">
-          <span data-i18n="language">اللغة</span>
+          <span class="drawer-icon tone-cream" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 6h13M4 12h13M4 18h13"/><circle cx="19.5" cy="6" r="1.3"/><circle cx="19.5" cy="12" r="1.3"/><circle cx="19.5" cy="18" r="1.3"/></svg></span>
+          <span class="drawer-item-text" data-i18n="language">اللغة</span>
           <select class="lang-switcher" aria-label="Language / اللغة">
             <option value="ar">العربية</option>
             <option value="en">English</option>
           </select>
         </label>
         <button id="dark-mode-btn" type="button" class="drawer-row drawer-action" aria-pressed="false">
-          <span id="dark-mode-label">الوضع الليلي</span>
-          <small id="dark-mode-hint" class="muted">فاتح الآن</small>
+          <span class="drawer-icon tone-green" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5Z"/></svg></span>
+          <span class="drawer-item-text"><span id="dark-mode-label">الوضع الليلي</span>
+          <small id="dark-mode-hint" class="muted">فاتح الآن</small></span>
+          <span class="drawer-chevron" aria-hidden="true">‹</span>
         </button>
         <button id="install-btn" type="button" class="drawer-row drawer-action">
-          <span data-i18n="installApp">تثبيت التطبيق</span>
+          <span class="drawer-icon tone-cream" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>
+          <span class="drawer-item-text" data-i18n="installApp">تثبيت التطبيق</span>
+          <span class="drawer-chevron" aria-hidden="true">‹</span>
         </button>
       </nav>
       <p id="install-hint" class="muted drawer-install-hint" hidden></p>
@@ -182,11 +187,13 @@
       <section id="view-dashboard" class="view" aria-labelledby="dashboard-title">
         <div id="verse-card" class="verse-card" hidden></div>
         <h2 id="dashboard-title" class="view-title" data-i18n="dashboardTitle">لوحة المتابعة</h2>
+        <p class="view-subtitle" data-i18n="dashboardSubtitle">نظرة سريعة على الطلاب والمعلمين</p>
         <div id="dashboard-content"></div>
       </section>
 
       <section id="view-students" class="view" hidden aria-labelledby="students-title">
         <h2 id="students-title" class="view-title" data-i18n="studentsTitle">الطلاب</h2>
+        <p class="view-subtitle" id="students-subtitle"></p>
         <form id="student-filters" class="filters students-filters" data-i18n-aria="filterSearchLabel" aria-label="بحث وتصفية الطلاب">
           <label class="student-search-label"><span class="visually-hidden" data-i18n="filterSearchLabel">البحث بالاسم</span>
             <input type="search" id="filter-search" data-i18n-placeholder="filterSearchPlaceholder" placeholder="ابحث عن طالب بالاسم" autocomplete="off">
@@ -236,26 +243,31 @@
 
       <section id="view-teachers" class="view" hidden aria-labelledby="teachers-title">
         <h2 id="teachers-title" class="view-title" data-i18n="teachersTitle">المعلمون</h2>
+        <p class="view-subtitle" data-i18n="teachersSubtitle">إدارة حسابات المعلمين وصلاحياتهم</p>
         <div id="teachers-content"></div>
       </section>
 
       <section id="view-invitations" class="view" hidden aria-labelledby="invitations-title">
         <h2 id="invitations-title" class="view-title" data-i18n="invitationsTitle">الدعوات</h2>
+        <p class="view-subtitle" data-i18n="invitationsSubtitle">دعوة المعلمين للانضمام</p>
         <div id="invitations-content"></div>
       </section>
 
       <section id="view-reports" class="view" hidden aria-labelledby="reports-title">
         <h2 id="reports-title" class="view-title" data-i18n="reportsTitle">التقارير</h2>
+        <p class="view-subtitle" data-i18n="reportsSubtitle">تقدم الطلاب وجلسات المعلمين</p>
         <div id="reports-content"></div>
       </section>
 
       <section id="view-settings" class="view" hidden aria-labelledby="settings-title">
         <h2 id="settings-title" class="view-title" data-i18n="settingsTitle">الإعدادات</h2>
+        <p class="view-subtitle" data-i18n="settingsSubtitle">تفضيلات النظام والمظهر</p>
         <div id="settings-content"></div>
       </section>
 
       <section id="view-activity" class="view" hidden aria-labelledby="activity-title">
         <h2 id="activity-title" class="view-title" data-i18n="activityTitle">سجل النشاط</h2>
+        <p class="view-subtitle" data-i18n="activitySubtitle">آخر الإضافات والتعديلات</p>
         <div id="activity-content"></div>
       </section>
     </main>
@@ -266,11 +278,11 @@
         <span data-i18n="navHome">الرئيسية</span>
       </button>
       <button type="button" class="bottom-nav-item" data-bottom-view="students">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19.5c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5"/><circle cx="17" cy="9" r="2.6"/><path d="M16.5 15.2c2.2.2 3.6 1.6 4 4.3"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.6"/><path d="M5 20c.8-3.6 3.6-5.4 7-5.4s6.2 1.8 7 5.4"/></svg>
         <span data-i18n="navStudents">الطلاب</span>
       </button>
       <button type="button" class="bottom-nav-item" data-bottom-view="teachers">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5 2.5 9.5 12 14l9.5-4.5Z"/><path d="M6 11.8V16c0 1.7 2.7 3 6 3s6-1.3 6-3v-4.2"/><path d="M21.5 9.5V15"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19.5c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5"/><circle cx="17" cy="9.5" r="2.6"/><path d="M16.5 15.2c2.2.2 3.6 1.6 4 4.3"/></svg>
         <span data-i18n="navTeachers">المعلمون</span>
       </button>
       <button type="button" class="bottom-nav-item" data-bottom-view="reports">
