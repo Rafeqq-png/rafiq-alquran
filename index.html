@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>رفيق القرآن — إدارة طلاب القرآن الكريم</title>
   <meta name="description" content="إدارة طلاب القرآن الكريم ومتابعة الحفظ وختمات التلاوة">
-  <meta name="theme-color" content="#f6f1e7">
+  <meta name="theme-color" content="#14532d">
   <!-- Invite tokens arrive in the URL: never leak the full URL cross-origin. -->
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <!-- CSP: own files + Google Identity Services + Apps Script API only.
@@ -110,15 +110,16 @@
   <div id="app" hidden>
     <header class="app-header">
       <div class="header-inner">
-        <div class="brand">
-          <div>
-            <strong id="page-title">رفيق القرآن</strong>
-            <span id="current-user" class="muted-light"></span>
-          </div>
-        </div>
         <button id="menu-btn" type="button" class="menu-btn" aria-haspopup="true"
           aria-expanded="false" aria-controls="drawer"
           data-i18n-aria="menuLabel" aria-label="القائمة">☰</button>
+        <div class="brand">
+          <img class="brand-icon" src="icons/icon-192.png" alt="" width="40" height="40">
+          <div>
+            <strong id="page-title" data-i18n="appName">رفيق القرآن</strong>
+            <span id="current-user" class="muted-light"></span>
+          </div>
+        </div>
       </div>
     </header>
 
@@ -182,12 +183,12 @@
 
       <section id="view-dashboard" class="view" aria-labelledby="dashboard-title">
         <div id="verse-card" class="verse-card" hidden></div>
-        <div class="dashboard-heading visually-hidden"><h2 id="dashboard-title" class="view-title" data-i18n="dashboardTitle">لوحة المتابعة</h2><p data-i18n="dashboardSubtitle">نظرة سريعة على الطلاب والمتابعة</p></div>
+        <h2 id="dashboard-title" class="view-title" data-i18n="dashboardTitle">لوحة المتابعة</h2>
         <div id="dashboard-content"></div>
       </section>
 
       <section id="view-students" class="view" hidden aria-labelledby="students-title">
-        <h2 id="students-title" class="view-title visually-hidden" data-i18n="studentsTitle">الطلاب</h2>
+        <h2 id="students-title" class="view-title" data-i18n="studentsTitle">الطلاب</h2>
         <form id="student-filters" class="filters card students-filter-box" data-i18n-aria="filterSearchLabel" aria-label="بحث وتصفية الطلاب">
           <label class="student-search-label"><span class="visually-hidden" data-i18n="filterSearchLabel">البحث بالاسم</span>
             <input type="search" id="filter-search" data-i18n-placeholder="filterSearchPlaceholder" placeholder="ابحث باسم الطالب" autocomplete="off">
@@ -236,27 +237,27 @@
       </section>
 
       <section id="view-teachers" class="view" hidden aria-labelledby="teachers-title">
-<h2 id="teachers-title" class="view-title visually-hidden" data-i18n="teachersTitle">المعلمون</h2>
+<h2 id="teachers-title" class="view-title" data-i18n="teachersTitle">المعلمون</h2>
         <div id="teachers-content"></div>
       </section>
 
       <section id="view-invitations" class="view" hidden aria-labelledby="invitations-title">
-        <h2 id="invitations-title" class="view-title visually-hidden" data-i18n="invitationsTitle">دعوات الأساتذة</h2>
+        <h2 id="invitations-title" class="view-title" data-i18n="invitationsTitle">دعوات الأساتذة</h2>
         <div id="invitations-content"></div>
       </section>
 
       <section id="view-reports" class="view" hidden aria-labelledby="reports-title">
-        <h2 id="reports-title" class="view-title visually-hidden" data-i18n="reportsTitle">التقارير</h2>
+        <h2 id="reports-title" class="view-title" data-i18n="reportsTitle">التقارير</h2>
         <div id="reports-content"></div>
       </section>
 
       <section id="view-settings" class="view" hidden aria-labelledby="settings-title">
-        <h2 id="settings-title" class="view-title visually-hidden" data-i18n="settingsTitle">الإعدادات</h2>
+        <h2 id="settings-title" class="view-title" data-i18n="settingsTitle">الإعدادات</h2>
         <div id="settings-content"></div>
       </section>
 
       <section id="view-activity" class="view" hidden aria-labelledby="activity-title">
-        <h2 id="activity-title" class="view-title visually-hidden" data-i18n="activityTitle">سجل النشاط</h2>
+        <h2 id="activity-title" class="view-title" data-i18n="activityTitle">سجل النشاط</h2>
         <div id="activity-content"></div>
       </section>
     </main>
