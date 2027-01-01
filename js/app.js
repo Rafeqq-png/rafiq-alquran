@@ -3890,20 +3890,65 @@
 
     if ('serviceWorker' in navigator) {
       // Relative path: scope follows the GitHub Pages project subpath.
-      // Stale-while-revalidate serves the OLD shell on the first load
-      // after a deploy (?v= cannot bust the SW cache: ignoreSearch),
-      // so a fix looked "still slow" until a second open. When a new
-      // worker takes control, reload once to run the new shell now.
+      // The worker is network-first for navigations (see sw.js), and the
+      // registration URL is versioned with updateViaCache:'none' so the
+      // browser never serves a stale worker script from HTTP cache. When
+      // a new worker takes control of an already-controlled page, reload
+      // once so the new shell runs immediately — no manual cache clear.
       var hadController = !!navigator.serviceWorker.controller;
-      var swReloaded = false;
+      var swReloadScheduled = false;
+      function reloadForSwUpdate() {
+        if (!hadController || swReloadScheduled) return;
+        // Never yank the page from under an open form or an in-flight
+        // optimistic save; retry shortly until it is safe.
+        var dialog = $('modal');
+        if ((dialog && dialog.open) || state.pendingSessionSaves) {
+          swReloadScheduled = true;
+          window.setTimeout(function () {
+            swReloadScheduled = false;
+            reloadForSwUpdate();
+          }, 2000);
+          return;
+        }
+        // Loop guard: at most one update reload per 10 seconds per tab.
+        try {
+          var last = Number(window.sessionStorage.getItem(
+            'rafiq-sw-update-reload-at') || 0);
+          if (Date.now() - last < 10000) return;
+          window.sessionStorage.setItem('rafiq-sw-update-reload-at',
+            String(Date.now()));
+        } catch (e) { /* private mode: controllerchange fires once */ }
+        swReloadScheduled = true;
+        window.location.reload();
+      }
       navigator.serviceWorker.addEventListener('controllerchange',
-        function () {
-          if (!hadController || swReloaded) return;
-          swReloaded = true;
-          window.location.reload();
-        });
-      navigator.serviceWorker.register('sw.js')
-        .then(function (reg) { if (reg) reg.update(); })
+        reloadForSwUpdate);
+      navigator.serviceWorker.register('sw.js?v=28',
+        { updateViaCache: 'none' })
+        .then(function (reg) {
+          if (!reg) return;
+          function checkForUpdate() {
+            reg.update().catch(function () { /* offline: keep shell */ });
+          }
+          reg.addEventListener('updatefound', function () {
+            var worker = reg.installing;
+            if (!worker) return;
+            worker.addEventListener('statechange', function () {
+              if (worker.state === 'installed' &&
+                  navigator.serviceWorker.controller) {
+                reloadForSwUpdate();
+              }
+            });
+          });
+          checkForUpdate();
+          // A long-lived installed PWA/tab should also notice deploys.
+          window.addEventListener('focus', checkForUpdate);
+          window.addEventListener('online', checkForUpdate);
+          document.addEventListener('visibilitychange', function () {
+            if (!document.hidden) checkForUpdate();
+          });
+          window.setInterval(checkForUpdate, 5 * 60 * 1000);
+        })
         .catch(function () { /* shell only */ });
     }
 
