@@ -93,6 +93,7 @@
     ignorePopstateDepth: null, // forward traversal after overlay back-close
     routeResetNeeded: false, // sign-out/auth rejection: next entry = home
     enteredTeacherId: null,
+    pendingInviteEmail: '', // prefilled from the teachers page invite card
     syncTimer: null,
     syncListenersBound: false
   };
@@ -302,11 +303,6 @@
     if (drawerUser) drawerUser.textContent = state.me.fullName;
     var drawerRole = $('drawer-role');
     if (drawerRole) drawerRole.textContent = role;
-    var drawerAvatar = $('drawer-avatar');
-    if (drawerAvatar) {
-      drawerAvatar.textContent =
-        Array.from(String(state.me.fullName || '?').trim())[0] || '?';
-    }
   }
   function pageTitleFor(view) {
     // Original design: the dark-green header always carries the app
@@ -982,9 +978,9 @@
     if (!state.bundle || $('app').hidden) return;
     var dialog = $('modal');
     if (dialog && dialog.open) return;
-    // Never wipe a half-typed quick search / settings form either.
+    // Never wipe a half-typed invite email / settings form either.
     var active = document.activeElement;
-    if (active && (active.id === 'quick-search-input' ||
+    if (active && (active.id === 'teachers-invite-email' ||
         (state.currentView === 'settings' &&
          $('settings-content').contains(active)))) return;
     if (state.currentView === 'dashboard') {
@@ -2012,75 +2008,13 @@
   }
 
   // ---------- Dashboard ----------
-  // Latest memorization + recitation sessions across all students,
-  // straight from the bundle profiles (no extra request). Newest first
-  // by session date, then creation time; capped for the home screen.
-  function recentSessions(limit) {
-    var bundle = state.bundle || {};
-    var names = {};
-    (bundle.students || []).forEach(function (st) {
-      names[st.studentId] = st.fullName;
-    });
-    var sessions = [];
-    Object.keys(bundle.profiles || {}).forEach(function (studentId) {
-      var profile = bundle.profiles[studentId] || {};
-      (profile.memorizationSessions || []).forEach(function (m) {
-        sessions.push({ kind: 'memorization', studentId: studentId,
-          studentName: names[studentId] || '', session: m });
-      });
-      (profile.recitationSessions || []).forEach(function (r) {
-        sessions.push({ kind: 'recitation', studentId: studentId,
-          studentName: names[studentId] || '', session: r });
-      });
-    });
-    sessions.sort(function (x, y) {
-      return String(y.session.sessionDate || '')
-          .localeCompare(String(x.session.sessionDate || '')) ||
-        String(y.session.createdAt || '')
-          .localeCompare(String(x.session.createdAt || ''));
-    });
-    return sessions.slice(0, limit || 5);
-  }
-  function recentSessionsHtml() {
-    var sessions = recentSessions(5);
-    if (!sessions.length) {
-      return '<p class="dashboard-empty">' +
-        escapeHtml(t('recentSessionsEmpty')) + '</p>';
-    }
-    return '<ul class="dashboard-session-list">' + sessions.map(function (item) {
-      var m = item.session;
-      var isMemo = item.kind === 'memorization';
-      var range = isMemo ? memorizationRangeLabel(m)
-        : recitationRangeLabel(m);
-      var initial = (item.studentName || '؟').trim().charAt(0) || '؟';
-      return '<li class="dashboard-session">' +
-        '<span class="dashboard-avatar" aria-hidden="true">' +
-        escapeHtml(initial) + '</span>' +
-        '<div class="dashboard-session-main">' +
-        '<div class="dashboard-session-head">' +
-        '<button type="button" class="recent-session-student" ' +
-        'data-student-id="' + escapeHtml(item.studentId) + '">' +
-        escapeHtml(item.studentName || '—') + '</button>' +
-        '<span class="badge' + (isMemo ? '' : ' session-recitation') + '">' +
-        escapeHtml(t(isMemo ? 'sessionKindMemorization'
-          : 'sessionKindRecitation')) + '</span>' +
-        ratingBadgeHtml(m.rating) + '</div>' +
-        '<div class="dashboard-session-range">' + escapeHtml(range) + '</div>' +
-        '<div class="dashboard-session-meta">' + fmtDate(m.sessionDate) +
-        ' · ' + escapeHtml(t('byTeacher', { name: m.teacherName || '—' })) +
-        '</div></div></li>';
-    }).join('') + '</ul>';
-  }
   function renderDashboard(data) {
     renderVerseCard();
     var container = $('dashboard-content');
-    // Background refresh must not wipe a half-typed quick search.
-    var prevSearch = $('quick-search-input');
-    var prevSearchValue = prevSearch ? prevSearch.value : '';
     var s = data.stats;
     var needs = data.needsFollowUpStudents || [];
-    // Original design: stat cards, quick-search card, follow-up list
-    // when needed, then latest sessions. Verse stays above the title.
+    // True original dashboard: stat cards, follow-up list when needed,
+    // then latest updates. Verse card stays above the title.
     function statCard(value, label, attention) {
       return '<div class="stat-card' + (attention ? ' attention' : '') +
         '"><div class="stat-value">' + fmtNum(value) +
@@ -2096,47 +2030,23 @@
         s.needsFollowUp > 0) +
       statCard(s.archivedStudents, t('statArchivedStudents')) +
       '</div>' +
-      '<section class="card quick-search-card"><h3 class="section-title">' +
-      escapeHtml(t('quickSearchTitle')) + '</h3>' +
-      '<form id="quick-search" class="quick-search-row" role="search">' +
-      '<input type="search" id="quick-search-input" aria-label="' +
-      escapeHtml(t('quickSearchLabel')) + '" placeholder="' +
-      escapeHtml(t('quickSearchPlaceholder')) + '">' +
-      '<button type="submit" class="btn btn-primary search-submit">' +
-      escapeHtml(t('search')) + '</button></form>' +
-      '<button type="button" id="dashboard-add-student-btn" ' +
-      'class="btn btn-gold dashboard-add-student">' +
-      escapeHtml(t('addStudent')) + '</button></section>' +
       (needs.length
         ? '<section class="card needs-followup-card">' +
-          '<div class="dashboard-section-head"><h3>' +
+          '<h3 class="section-title">' +
           escapeHtml(t('needsFollowUpTitle')) +
           ' <span class="badge attention">' + fmtNum(needs.length) +
-          '</span></h3><span>' +
+          '</span></h3><p class="muted">' +
           escapeHtml(t('needsFollowUpHint',
-            { days: fmtNum(data.followUpDays) })) + '</span></div>' +
+            { days: fmtNum(data.followUpDays) })) + '</p>' +
           '<ul class="student-list">' +
           needs.map(studentCardHtml).join('') + '</ul></section>'
         : '') +
-      '<section class="card dashboard-recent">' +
-      '<div class="dashboard-section-head"><h3>' +
-      escapeHtml(t('recentSessionsTitle')) + '</h3>' +
-      '<button type="button" class="text-link" id="recent-view-all">' +
-      escapeHtml(t('viewAll')) + '</button></div>' +
-      recentSessionsHtml() + '</section>';
+      '<section class="card recent-updates-card">' +
+      '<h3 class="section-title">' +
+      escapeHtml(t('recentUpdates')) + '</h3>' +
+      activityListHtml((data.recentActivity || []).slice(0, 10)) +
+      '</section>';
     bindStudentCards(container);
-    if (prevSearchValue) $('quick-search-input').value = prevSearchValue;
-    $('quick-search').addEventListener('submit', function (e) {
-      e.preventDefault();
-      $('filter-search').value = $('quick-search-input').value.trim();
-      navigateTo('students');
-    });
-    $('dashboard-add-student-btn').addEventListener('click', function () {
-      openStudentForm(null);
-    });
-    $('recent-view-all').addEventListener('click', function () {
-      navigateTo('students');
-    });
   }
   async function loadDashboard() {
     var seq = ++state.readSeq.dashboard;
@@ -2160,13 +2070,6 @@
       showGlobalError(err.message, loadDashboard);
     }
   }
-  function summaryMetric(value, label, attention) {
-    return '<div class="dashboard-metric' +
-      (attention ? ' is-attention' : '') + '">' +
-      '<strong>' + fmtNum(value) + '</strong>' +
-      '<span>' + escapeHtml(label) + '</span></div>';
-  }
-
   // ---------- Students list ----------
   function updateTeacherOptions() {
     var select = $('filter-teacher');
@@ -2281,92 +2184,73 @@
           escapeHtml(t('unarchiveStudent')) + '</button>' : '')
       : '<button type="button" class="btn btn-small" id="archive-student-btn">' +
         escapeHtml(t('archiveStudent')) + '</button>';
-    var initial = Array.from(String(st.fullName || '?').trim())[0] || '?';
-    var facts = [
-      st.age == null ? '' : t('age') + ' ' + fmtNum(st.age),
-      st.schoolGrade || '',
-      t('registrationDate') + ' ' + fmtDate(st.registrationDate),
-      t('lastUpdate') + ' ' + fmtDateTime(st.lastActivityAt)
-    ].filter(Boolean);
+    // True original profile: name, simple info card, solid total cards,
+    // achievement lines, per-teacher list, then history sections in
+    // order (no hero, no avatar, no tabs).
     $('profile-content').innerHTML =
-      '<section class="profile-hero">' +
-      '<div class="profile-identity"><div class="profile-avatar" aria-hidden="true">' +
-      escapeHtml(initial) + '</div><div class="profile-heading">' +
-      '<h2 class="view-title" id="profile-title">' + escapeHtml(st.fullName) +
-      '</h2><div class="profile-facts">' + facts.map(function (fact) {
-        return '<span>' + escapeHtml(fact) + '</span>';
-      }).join('') + '</div></div>' + statusBadge(st.status) + '</div>' +
+      '<h2 class="view-title" id="profile-title">' +
+      escapeHtml(st.fullName) + ' ' + statusBadge(st.status) + '</h2>' +
+      '<section class="card profile-info-card">' +
+      '<dl class="meta-grid">' +
+      (st.age == null ? '' : meta(t('age'), fmtNum(st.age))) +
+      (st.schoolGrade ? meta(t('schoolGrade'), st.schoolGrade) : '') +
+      meta(t('registrationDate'), fmtDate(st.registrationDate)) +
+      meta(t('lastUpdate'), fmtDateTime(st.lastActivityAt)) +
+      '</dl>' +
       (st.generalNotes
         ? '<p class="profile-notes">' + escapeHtml(st.generalNotes) + '</p>' : '') +
       '<div class="profile-actions"><button type="button" class="btn btn-small" id="edit-student-btn">' +
       escapeHtml(t('editStudent')) + '</button>' + archiveBtn + '</div></section>' +
 
       totalCardsHtml(data) +
-      '<section class="card profile-section achievement-box"><div class="profile-section-head"><h3>' +
-      escapeHtml(t('achievementTitle')) + '</h3><span class="profile-section-note">' +
-      escapeHtml(t('totalSessions')) + ': ' + fmtNum(a.totalSessions || 0) +
-      '</span></div>' +
-      '<div class="achievement-grid">' +
-      achievementStat(fmtNum(a.memorizedSurahCount || 0), t('memorizedSurahCount')) +
-      achievementStat(fmtNum(a.memorizedAjzaApprox || 0), t('memorizedAjzaApprox')) +
-      achievementStat(fmtNum(a.fullyMemorizedAjza || 0), t('fullyMemorizedAjza')) +
-      achievementStat(fmtNum(a.completedKhatmas || 0), t('completedKhatmasCount')) +
-      '</div><div class="profile-positions">' +
-      profilePosition(t('lastMemorizationPosition'), a.lastMemorizationPosition
-        ? positionLabel(a.lastMemorizationPosition.surahNumber,
-            a.lastMemorizationPosition.ayah) : '—') +
-      profilePosition(t('lastRecitationPosition'), a.lastRecitationPosition &&
-          a.lastRecitationPosition.surahNumber
-        ? recitationRangeLabel(a.lastRecitationPosition) + ' · ' +
-          fmtNum(a.lastRecitationPosition.progressPercent) + '%'
-        : '—') +
-      '</div></section>' +
 
-      '<section class="card profile-section followup-box"><div class="profile-section-head"><h3>' +
-      escapeHtml(t('perTeacherTitle')) + '</h3><span class="profile-section-note">' +
-      escapeHtml(t('followUpBoxTitle')) + '</span></div>' +
+      '<section class="card profile-section"><h3 class="section-title">' +
+      escapeHtml(t('achievementTitle')) + '</h3>' +
+      '<ul class="achievement-lines">' +
+      achievementLine(t('memorizedSurahCount'),
+        fmtNum(a.memorizedSurahCount || 0)) +
+      achievementLine(t('memorizedAjzaApprox'),
+        fmtNum(a.memorizedAjzaApprox || 0)) +
+      achievementLine(t('fullyMemorizedAjza'),
+        fmtNum(a.fullyMemorizedAjza || 0)) +
+      achievementLine(t('completedKhatmasCount'),
+        fmtNum(a.completedKhatmas || 0)) +
+      achievementLine(t('totalSessions'), fmtNum(a.totalSessions || 0)) +
+      achievementLine(t('lastMemorizationPosition'),
+        a.lastMemorizationPosition
+          ? positionLabel(a.lastMemorizationPosition.surahNumber,
+              a.lastMemorizationPosition.ayah) : '—') +
+      achievementLine(t('lastRecitationPosition'),
+        a.lastRecitationPosition && a.lastRecitationPosition.surahNumber
+          ? recitationRangeLabel(a.lastRecitationPosition) + ' · ' +
+            fmtNum(a.lastRecitationPosition.progressPercent) + '%'
+          : '—') +
+      '</ul></section>' +
+
+      '<section class="card profile-section"><h3 class="section-title">' +
+      escapeHtml(t('perTeacherTitle')) + '</h3>' +
       perTeacherHtml(data.perTeacher) + '</section>' +
 
-      '<section class="card profile-section profile-history last-session-box">' +
-      '<div class="profile-section-head"><h3>' +
-      escapeHtml(t('lastSessionBoxTitle')) + '</h3><span class="profile-section-note">' +
-      escapeHtml(t('allSessions')) + '</span></div>' +
-      '<div class="profile-tabs" role="tablist" aria-label="' +
-      escapeHtml(t('profileHistory')) + '">' +
-      profileTab('memorization', t('sessionKindMemorization'), true) +
-      profileTab('recitation', t('sessionKindRecitation'), false) +
-      profileTab('activity', t('activityTitle'), false) + '</div>' +
-      '<div class="profile-tab-panel" data-profile-panel="memorization" role="tabpanel">' +
+      '<section class="card profile-section">' +
       '<div class="profile-panel-head"><h3>' + escapeHtml(t('memorizationTitle')) +
       '</h3><button type="button" class="btn btn-primary btn-small" id="add-memorization-btn">+ ' +
       escapeHtml(t('addMemorization')) + '</button></div>' +
-      memorizationHistoryHtml(data.memorizationSessions) + '</div>' +
-      '<div class="profile-tab-panel" data-profile-panel="recitation" role="tabpanel" hidden>' +
+      memorizationHistoryHtml(data.memorizationSessions) + '</section>' +
+
+      '<section class="card profile-section">' +
       '<div class="profile-panel-head"><h3>' + escapeHtml(t('khatmasTitle')) +
       '</h3><button type="button" class="btn btn-primary btn-small" id="add-khatma-btn">+ ' +
       escapeHtml(t('addKhatma')) + '</button></div>' +
       khatmasHtml(data.recitation, data.recitationSessions) +
       '<h4 class="profile-subhead">' + escapeHtml(t('recitationSessionsTitle')) +
       '</h4>' + recitationSessionsHtml(data.recitationSessions, data.recitation) +
-      '</div>' +
-      '<div class="profile-tab-panel" data-profile-panel="activity" role="tabpanel" hidden>' +
-      '<div class="profile-panel-head"><h3>' + escapeHtml(t('timelineTitle')) +
-      '</h3></div>' + timelineHtml(data) +
-      '<h4 class="profile-subhead">' + escapeHtml(t('activityTitle')) + '</h4>' +
-      activityListHtml(data.activity) + '</div></section>';
+      '</section>' +
 
-    document.querySelectorAll('[data-profile-tab]').forEach(function (tab) {
-      tab.addEventListener('click', function () {
-        document.querySelectorAll('[data-profile-tab]').forEach(function (item) {
-          var active = item === tab;
-          item.classList.toggle('is-active', active);
-          item.setAttribute('aria-selected', active ? 'true' : 'false');
-        });
-        document.querySelectorAll('[data-profile-panel]').forEach(function (panel) {
-          panel.hidden = panel.dataset.profilePanel !== tab.dataset.profileTab;
-        });
-      });
-    });
+      '<section class="card profile-section"><h3 class="section-title">' +
+      escapeHtml(t('timelineTitle')) + '</h3>' + timelineHtml(data) +
+      '<h4 class="profile-subhead">' + escapeHtml(t('activityTitle')) + '</h4>' +
+      activityListHtml(data.activity) + '</section>';
+
     $('edit-student-btn').addEventListener('click', function () { openStudentForm(st); });
     var archiveEl = $('archive-student-btn');
     if (archiveEl) archiveEl.addEventListener('click', function () {
@@ -2431,19 +2315,13 @@
     });
   }
 
-  function achievementStat(value, label) {
-    return '<div class="achievement-stat"><strong>' + escapeHtml(value) +
-      '</strong><span>' + escapeHtml(label) + '</span></div>';
+  function achievementLine(label, value) {
+    return '<li><span>' + escapeHtml(label) + ':</span> <strong>' +
+      escapeHtml(value) + '</strong></li>';
   }
   function profilePosition(label, value) {
     return '<div class="profile-position"><span>' + escapeHtml(label) +
       '</span><strong>' + escapeHtml(value) + '</strong></div>';
-  }
-  function profileTab(id, label, active) {
-    return '<button type="button" role="tab" class="profile-tab' +
-      (active ? ' is-active' : '') + '" data-profile-tab="' + id +
-      '" aria-selected="' + (active ? 'true' : 'false') + '">' +
-      escapeHtml(label) + '</button>';
   }
 
   /** Prominent memorization + khatma totals with next-page add buttons. */
@@ -2543,11 +2421,11 @@
     if (!items || !items.length) {
       return '<p class="empty-state profile-empty">' + escapeHtml(t('perTeacherEmpty')) + '</p>';
     }
-    return '<div class="teacher-progress-list">' + items.map(function (b) {
-      var initial = Array.from(String(b.teacherName || '?').trim())[0] || '?';
+    return '<ul class="teacher-progress-list">' + items.map(function (b) {
       var metrics = [
         t('sessionKindMemorization') + ' ' + fmtNum(b.memorizationSessions || 0),
-        t('sessionKindRecitation') + ' ' + fmtNum(b.recitationSessions || 0)
+        t('sessionKindRecitation') + ' ' + fmtNum(b.recitationSessions || 0),
+        fmtNum(b.totalSessions || 0) + ' ' + t('sessionCountLabel')
       ];
       if (b.memorizedAyahs != null) {
         metrics.push(t('memorizedAyahs') + ' ' + fmtNum(b.memorizedAyahs));
@@ -2555,24 +2433,20 @@
       if (b.recitationAyahs != null) {
         metrics.push(t('recitationAyahs') + ' ' + fmtNum(b.recitationAyahs));
       }
-      return '<article class="teacher-progress">' +
-        '<div class="teacher-progress-head"><span class="teacher-avatar" aria-hidden="true">' +
-        escapeHtml(initial) + '</span><div><strong>' +
-        escapeHtml(b.teacherName || '—') + '</strong><span>' +
-        escapeHtml(t('lastSessionDate')) + ' · ' + fmtDate(b.lastSessionDate) +
-        '</span></div><span class="teacher-session-count">' +
-        fmtNum(b.totalSessions || 0) + ' ' + escapeHtml(t('sessionCountLabel')) +
-        '</span></div><div class="teacher-metrics">' + metrics.map(function (metric) {
-          return '<span>' + escapeHtml(metric) + '</span>';
-        }).join('') + '</div><div class="teacher-positions">' +
+      return '<li class="teacher-progress">' +
+        '<strong>' + escapeHtml(b.teacherName || '—') + '</strong>' +
+        '<div class="muted">' + escapeHtml(t('lastSessionDate')) + ' · ' +
+        fmtDate(b.lastSessionDate) + ' · ' +
+        escapeHtml(metrics.join(' · ')) + '</div>' +
+        '<div class="teacher-positions">' +
         profilePosition(t('lastMemorizationPosition'), b.latestMemorization
           ? positionLabel(b.latestMemorization.lastSurahNumber,
               b.latestMemorization.lastAyah) : '—') +
         profilePosition(t('lastRecitationPosition'), b.latestRecitation
           ? recitationRangeLabel(b.latestRecitation) +
             ' (' + fmtNum(b.latestRecitation.progressPercent) + '%)' : '—') +
-        '</div></article>';
-    }).join('') + '</div>';
+        '</div></li>';
+    }).join('') + '</ul>';
   }
 
   function timelineHtml(data) {
@@ -2704,77 +2578,68 @@
   function renderTeachers(teachers) {
     var container = $('teachers-content');
     state.teachers = teachers;
-    var data = { teachers: teachers };
-    {
-      var isAdmin = state.me.role === 'admin';
-      var joiner = state.lang === 'ar' ? '\u060c ' : ', ';
-      var activeCount = data.teachers.filter(function (teacher) {
-        return teacher.status === 'active';
-      }).length;
-      container.innerHTML =
-        '<section class="card teachers-summary-box"><h3>' +
-        escapeHtml(t('activeTeachersSummary',
-          { count: fmtNum(activeCount) })) + '</h3><p>' +
-        escapeHtml(t('allTeachersFollowAll')) + '</p></section>' +
-        (isAdmin ? '' : '<p class="card muted">' +
-          escapeHtml(t('teachersAdminOnlyNote')) + '</p>') +
-        '<ul class="teacher-list">' + data.teachers.map(function (teacher) {
-          var students = (teacher.studentsFollowed || [])
-            .map(function (st) { return st.fullName; }).join(joiner);
-          var initial = Array.from(String(teacher.fullName || '?')
-            .trim())[0] || '?';
-          return '<li class="card teacher-card"><div class="card-top">' +
-            '<span class="teacher-card-avatar" aria-hidden="true">' +
-            escapeHtml(initial) + '</span>' +
-            '<div class="teacher-card-heading"><span class="student-name">' +
-            escapeHtml(teacher.fullName) + '</span>' +
-            '<span class="muted">' + escapeHtml(roleLabel(teacher.role)) +
-            ' ، ' + escapeHtml(t(teacher.status === 'active'
-              ? 'statusActive' : 'statusInactive')) + '</span></div>' +
-            '<span>' + (teacher.role === 'admin'
-              ? '<span class="badge admin">' + escapeHtml(t('roleAdmin')) +
-                '</span> ' : '') + statusBadge(teacher.status) +
-            '</span></div>' +
-            '<dl class="meta-grid">' + meta(t('email'), teacher.email) +
-            meta(t('studentsFollowedCount'),
-              fmtNum(teacher.studentsFollowedCount || 0)) +
-            meta(t('totalSessions'), fmtNum(teacher.sessionCount || 0)) +
-            meta(t('memorizationSessionsCount'),
-              fmtNum(teacher.memorizationSessions || 0)) +
-            meta(t('recitationSessionsCount'),
-              fmtNum(teacher.recitationSessions || 0)) + '</dl>' +
-            (students
-              ? '<p class="muted">' + escapeHtml(t('studentsFollowed')) +
-                ': ' + escapeHtml(students) + '</p>'
-              : '<p class="muted">' + escapeHtml(t('noStudentsFollowed')) +
-                '</p>') +
-            (isAdmin
-              ? '<button type="button" class="btn btn-small" ' +
-                'data-edit-teacher="' + escapeHtml(teacher.teacherId) +
-                '">' + escapeHtml(t('editAccount')) + '</button>' : '') +
-            '</li>';
-        }).join('') + '</ul>' +
-        (isAdmin
-          ? '<section class="card invite-teacher-box"><h3>' +
-            escapeHtml(t('inviteFormTitle')) + '</h3><p>' +
-            escapeHtml(t('inviteNewTeacherHint')) + '</p>' +
-            '<button type="button" id="teachers-invite-btn" ' +
-            'class="btn btn-primary full-btn">' +
-            escapeHtml(t('sendInviteShort')) + '</button></section>' : '') +
-        '<section class="card permissions-box"><h3>' +
-        escapeHtml(t('teacherPermissionsTitle')) + '</h3><p>' +
-        escapeHtml(t('teacherPermissionsBody')) + '</p></section>';
-      var inviteBtn = $('teachers-invite-btn');
-      if (inviteBtn) inviteBtn.addEventListener('click', function () {
-        navigateTo('invitations');
+    var isAdmin = state.me.role === 'admin';
+    var joiner = state.lang === 'ar' ? '\u060c ' : ', ';
+    // True original: simple teacher cards, then the invite card.
+    container.innerHTML =
+      (isAdmin ? '' : '<p class="card muted">' +
+        escapeHtml(t('teachersAdminOnlyNote')) + '</p>') +
+      '<ul class="teacher-list">' + teachers.map(function (teacher) {
+        var students = (teacher.studentsFollowed || [])
+          .map(function (st) { return st.fullName; }).join(joiner);
+        return '<li class="card teacher-card"><div class="card-top">' +
+          '<div class="teacher-card-heading"><span class="student-name">' +
+          escapeHtml(teacher.fullName) + '</span>' +
+          '<span class="muted">' +
+          escapeHtml(t(teacher.status === 'active'
+            ? 'statusActive' : 'statusInactive')) + ' · ' +
+          escapeHtml(roleLabel(teacher.role)) + '</span></div>' +
+          '<span>' + (teacher.role === 'admin'
+            ? '<span class="badge admin">' + escapeHtml(t('roleAdmin')) +
+              '</span> ' : '') + statusBadge(teacher.status) +
+          '</span></div>' +
+          '<dl class="meta-grid">' + meta(t('email'), teacher.email) +
+          meta(t('studentsFollowedCount'),
+            fmtNum(teacher.studentsFollowedCount || 0)) +
+          meta(t('totalSessions'), fmtNum(teacher.sessionCount || 0)) +
+          meta(t('memorizationSessionsCount'),
+            fmtNum(teacher.memorizationSessions || 0)) +
+          meta(t('recitationSessionsCount'),
+            fmtNum(teacher.recitationSessions || 0)) + '</dl>' +
+          (students
+            ? '<p class="muted">' + escapeHtml(t('studentsFollowed')) +
+              ': ' + escapeHtml(students) + '</p>'
+            : '<p class="muted">' + escapeHtml(t('noStudentsFollowed')) +
+              '</p>') +
+          (isAdmin
+            ? '<button type="button" class="btn btn-small" ' +
+              'data-edit-teacher="' + escapeHtml(teacher.teacherId) +
+              '">' + escapeHtml(t('editAccount')) + '</button>' : '') +
+          '</li>';
+      }).join('') + '</ul>' +
+      (isAdmin
+        ? '<section class="card invite-teacher-box"><h3 class="section-title">' +
+          escapeHtml(t('inviteFormTitle')) + '</h3><p class="muted">' +
+          escapeHtml(t('inviteNewTeacherHint')) + '</p>' +
+          '<form id="teachers-invite-form" class="form-grid">' +
+          '<label>' + escapeHtml(t('email')) +
+          '<input id="teachers-invite-email" type="email" dir="ltr" ' +
+          'maxlength="160" placeholder="' +
+          escapeHtml(t('email')) + '"></label>' +
+          '<button type="submit" class="btn btn-primary full-btn">' +
+          escapeHtml(t('sendInviteShort')) + '</button></form></section>' : '');
+    var inviteForm = $('teachers-invite-form');
+    if (inviteForm) inviteForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      state.pendingInviteEmail = $('teachers-invite-email').value.trim();
+      navigateTo('invitations');
+    });
+    container.querySelectorAll('[data-edit-teacher]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var teacher = state.teachers.find(function (x) { return x.teacherId === btn.dataset.editTeacher; });
+        if (teacher) openTeacherForm(teacher);
       });
-      container.querySelectorAll('[data-edit-teacher]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var teacher = state.teachers.find(function (x) { return x.teacherId === btn.dataset.editTeacher; });
-          if (teacher) openTeacherForm(teacher);
-        });
-      });
-    }
+    });
   }
   async function loadTeachers() {
     loadCachedBundle();
@@ -2836,22 +2701,22 @@
         escapeHtml(t('sendInvitation')) + '</button></div>' +
         '<p id="invite-form-error" class="error-text" role="alert" hidden></p>' +
         '</form></div>' +
-        '<section class="card pending-invitations-box"><h3>' +
+        '<section class="card pending-invitations-box"><h3 class="section-title">' +
         escapeHtml(t('pendingInvitationsTitle')) + '</h3>' +
         (state.invitations.length
           ? '<ul class="invitation-list">' +
             state.invitations.map(invitationCardHtml).join('') + '</ul>'
-          : '<div class="pending-empty"><span class="drawer-icon ' +
-            'tone-cream" aria-hidden="true">✉</span><strong>' +
-            escapeHtml(t('noPendingInvitations')) + '</strong><span>' +
-            escapeHtml(t('pendingInvitationsHint')) + '</span><small>' +
+          : '<p class="empty-state">' +
+            escapeHtml(t('noPendingInvitations')) + '<br><span class="muted">' +
             escapeHtml(t('invitationValidityNote', { days: fmtNum(
               (state.bundle && state.bundle.settings &&
                state.bundle.settings.invitationExpiryDays) || 7) })) +
-            '</small></div>') + '</section>' +
-        '<section class="card invitation-join-note"><strong>' +
-        escapeHtml(t('invitationJoinNoteTitle')) + '</strong></section>' +
+            '</span></p>') + '</section>' +
         migrationSectionHtml(migration);
+      if (state.pendingInviteEmail) {
+        $('invite-form').elements.email.value = state.pendingInviteEmail;
+        state.pendingInviteEmail = '';
+      }
       $('invite-form').addEventListener('submit', onInviteSubmit);
       container.querySelectorAll('[data-migrate-teacher]').forEach(function (btn) {
         btn.addEventListener('click', function () {
@@ -3082,90 +2947,50 @@
         return '<option value="' + escapeHtml(teacher.teacherId) + '">' +
           escapeHtml(teacher.fullName) + '</option>';
       }).join('');
-    var stats = (state.bundle && state.bundle.dashboard &&
-      state.bundle.dashboard.stats) || {};
     var reportTypes = [
-      ['student', 'reportStudent', 'reportStudentHint'],
-      ['progress', 'reportProgress', 'reportProgressHint'],
-      ['teacherSessions', 'reportTeacherSessions',
-        'reportTeacherSessionsHint'],
-      ['needsFollowUp', 'reportNeedsFollowUp', 'reportNeedsHint'],
-      ['completedKhatmas', 'reportCompletedKhatmas', 'reportKhatmasHint']
+      ['student', 'reportStudent'],
+      ['progress', 'reportProgress'],
+      ['teacherSessions', 'reportTeacherSessions'],
+      ['needsFollowUp', 'reportNeedsFollowUp'],
+      ['completedKhatmas', 'reportCompletedKhatmas']
     ];
+    // True original: one filter card (type, search, advanced filters),
+    // run button, result table, then export/print actions.
     container.innerHTML =
-      '<div class="report-stats">' +
-      '<section class="card report-stat report-stat-green"><strong>' +
-      fmtNum(stats.activeStudents || 0) + '</strong><span>' +
-      escapeHtml(t('statActiveStudents')) + '</span></section>' +
-      '<section class="card report-stat report-stat-cream"><strong>' +
-      fmtNum(stats.needsFollowUp || 0) + '</strong><span>' +
-      escapeHtml(t('statNeedsFollowUp')) + '</span></section></div>' +
-      '<form id="report-filters" class="filters card report-types-box">' +
-      '<h3>' + escapeHtml(t('reportTypesTitle')) + '</h3>' +
-      '<div class="report-type-list" role="radiogroup" aria-label="' +
-      escapeHtml(t('reportType')) + '">' +
-      reportTypes.map(function (type, index) {
-        return '<button type="button" class="report-type-row' +
-          (index === 0 ? ' is-active' : '') + '" data-report-type="' +
-          type[0] + '" role="radio" aria-checked="' +
-          (index === 0 ? 'true' : 'false') + '">' +
-          '<span class="drawer-icon ' +
-          (index % 2 ? 'tone-cream' : 'tone-green') +
-          '" aria-hidden="true">▥</span>' +
-          '<span class="report-type-text"><strong>' +
-          escapeHtml(t(type[1])) + '</strong><small>' +
-          escapeHtml(t(type[2])) + '</small></span></button>';
-      }).join('') + '</div>' +
-      '<label class="visually-hidden">' + escapeHtml(t('reportType')) +
+      '<form id="report-filters" class="filters card report-filters-card">' +
+      '<label>' + escapeHtml(t('reportType')) +
       '<select id="report-type">' +
       reportTypes.map(function (type) {
         return '<option value="' + type[0] + '">' +
           escapeHtml(t(type[1])) + '</option>';
       }).join('') + '</select></label>' +
+      '<label>' + escapeHtml(t('reportSearch')) +
+      '<input type="search" id="report-search" autocomplete="off" ' +
+      'placeholder="' + escapeHtml(t('reportSearchPlaceholder')) + '"></label>' +
       '<details class="advanced-filters report-advanced">' +
       '<summary>' + escapeHtml(t('advancedFilters')) + '</summary>' +
       '<div class="advanced-filter-grid">' +
-      '<label>' + escapeHtml(t('reportSearch')) +
-      '<input type="search" id="report-search" autocomplete="off"></label>' +
       '<label>' + escapeHtml(t('filterTeacher')) +
       '<select id="report-teacher">' + teacherOptions + '</select></label>' +
       '<label>' + escapeHtml(t('filterStatus')) +
       '<select id="report-status">' +
       '<option value="">' + escapeHtml(t('all')) + '</option>' +
       '<option value="active">' + escapeHtml(t('statusActive')) +
-      '</option><option value="inactive">' +
-      escapeHtml(t('statusInactive')) + '</option>' +
-      '<option value="archived">' + escapeHtml(t('statusArchived')) +
+      '</option><option value="inactive">' + escapeHtml(t('statusInactive')) +
+      '</option><option value="archived">' + escapeHtml(t('statusArchived')) +
       '</option></select></label>' +
       '<label>' + escapeHtml(t('dateFrom')) +
       '<input type="date" id="report-date-from"></label>' +
       '<label>' + escapeHtml(t('dateTo')) +
       '<input type="date" id="report-date-to"></label></div></details>' +
-      '<div class="card-actions report-run-actions">' +
       '<button type="submit" class="btn btn-primary full-btn">' +
-      escapeHtml(t('runReport')) + '</button></div></form>' +
-      '<section class="card export-box"><h3>' +
-      escapeHtml(t('exportShareTitle')) + '</h3><p>' +
-      escapeHtml(t('exportShareHint')) + '</p>' +
+      escapeHtml(t('runReport')) + '</button></form>' +
+      '<div id="report-result"></div>' +
       '<div class="export-actions">' +
-      '<button type="button" class="btn btn-gold full-btn" ' +
-      'id="report-export" disabled>' + escapeHtml(t('exportReport')) +
+      '<button type="button" class="btn btn-primary" ' +
+      'id="report-export" disabled>' + escapeHtml(t('exportReportFile')) +
       '</button><button type="button" class="btn" id="report-print" ' +
-      'disabled>' + escapeHtml(t('printReport')) + '</button></div>' +
-      '<p class="muted export-csv-note">' + escapeHtml(t('exportCsv')) +
-      '</p></section>' +
-      '<div id="report-result"></div>';
-    container.querySelectorAll('[data-report-type]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        $('report-type').value = btn.dataset.reportType;
-        container.querySelectorAll('[data-report-type]')
-          .forEach(function (item) {
-            var active = item === btn;
-            item.classList.toggle('is-active', active);
-            item.setAttribute('aria-checked', active ? 'true' : 'false');
-          });
-      });
-    });
+      'disabled>' + escapeHtml(t('printReport')) + '</button></div>';
     $('report-filters').addEventListener('submit', function (e) {
       e.preventDefault(); loadReport();
     });
@@ -3248,67 +3073,61 @@
   // ---------- Admin settings ----------
   function renderSettings(settings) {
     var container = $('settings-content');
-    {
-      var s = settings;
-      container.innerHTML =
-        '<form id="settings-form" class="settings-form">' +
-        '<section class="card settings-box"><h3>' +
-        escapeHtml(t('settingsFollowUpTitle')) + '</h3>' +
-        '<div class="form-grid">' +
-        '<label>' + escapeHtml(t('followUpDaysLabel')) +
-        '<input name="followUpDays" type="number" min="1" max="365" ' +
-        'required value="' + escapeHtml(s.followUpDays) + '">' +
-        '<span class="field-hint">' + escapeHtml(t('followUpDaysHint')) +
-        '</span></label>' +
-        '<label>' + escapeHtml(t('invitationExpiryDaysLabel')) +
-        '<input name="invitationExpiryDays" type="number" min="1" ' +
-        'max="30" required value="' +
-        escapeHtml(s.invitationExpiryDays) + '">' +
-        '<span class="field-hint">' +
-        escapeHtml(t('invitationExpiryDaysHint')) + '</span></label>' +
-        '</div></section>' +
-        '<section class="card settings-appearance-box"><h3>' +
-        escapeHtml(t('settingsAppearanceTitle')) + '</h3>' +
-        '<div class="settings-row"><span>' + escapeHtml(t('language')) +
-        '</span><select class="lang-switcher" aria-label="Language / اللغة">' +
-        '<option value="ar">العربية</option>' +
-        '<option value="en">English</option></select></div>' +
-        '<div class="settings-row"><span>' + escapeHtml(t('darkMode')) +
-        '</span><button type="button" id="settings-theme-btn" ' +
-        'class="btn btn-small" aria-pressed="false"></button></div>' +
-        '</section>' +
-        '<p id="settings-error" class="error-text" role="alert" hidden></p>' +
-        '<button type="submit" class="btn btn-primary full-btn">' +
-        escapeHtml(t('saveSettings')) + '</button>' +
-        '<section class="card settings-privacy-box"><p>' +
-        escapeHtml(t('settingsPrivacyNote')) + '</p></section></form>';
-      container.querySelectorAll('.lang-switcher').forEach(function (sel) {
-        sel.value = state.lang;
-        sel.addEventListener('change', function () {
-          onLanguageSwitcherChange(sel.value);
+    var s = settings;
+    // True original: one settings card, save button, appearance card.
+    container.innerHTML =
+      '<form id="settings-form" class="settings-form">' +
+      '<section class="card settings-box"><div class="form-grid">' +
+      '<label>' + escapeHtml(t('followUpDaysLabel')) +
+      '<input name="followUpDays" type="number" min="1" max="365" ' +
+      'required value="' + escapeHtml(s.followUpDays) + '">' +
+      '<span class="field-hint">' + escapeHtml(t('followUpDaysHint')) +
+      '</span></label>' +
+      '<label>' + escapeHtml(t('invitationExpiryDaysLabel')) +
+      '<input name="invitationExpiryDays" type="number" min="1" ' +
+      'max="30" required value="' +
+      escapeHtml(s.invitationExpiryDays) + '">' +
+      '<span class="field-hint">' +
+      escapeHtml(t('invitationExpiryDaysHint')) + '</span></label>' +
+      '<div class="settings-row"><span>' + escapeHtml(t('language')) +
+      '</span><select class="lang-switcher" aria-label="Language / اللغة">' +
+      '<option value="ar">العربية</option>' +
+      '<option value="en">English</option></select></div>' +
+      '</div></section>' +
+      '<p id="settings-error" class="error-text" role="alert" hidden></p>' +
+      '<button type="submit" class="btn btn-primary full-btn">' +
+      escapeHtml(t('saveSettings')) + '</button></form>' +
+      '<section class="card settings-appearance-card">' +
+      '<h3 class="section-title">' + escapeHtml(t('appearanceTitle')) + '</h3>' +
+      '<div class="settings-row"><span>' + escapeHtml(t('darkMode')) +
+      '</span><button type="button" id="settings-theme-btn" ' +
+      'class="btn btn-small" aria-pressed="false"></button></div></section>';
+    container.querySelectorAll('.lang-switcher').forEach(function (sel) {
+      sel.value = state.lang;
+      sel.addEventListener('change', function () {
+        onLanguageSwitcherChange(sel.value);
+      });
+    });
+    $('settings-theme-btn').addEventListener('click', function () {
+      applyTheme(state.theme === 'dark' ? 'light' : 'dark');
+    });
+    applyTheme(state.theme);
+    $('settings-form').addEventListener('submit', async function (e) {
+      e.preventDefault();
+      var form = e.target;
+      var errorEl = $('settings-error');
+      errorEl.hidden = true;
+      try {
+        await api('updateSettings', {
+          followUpDays: Number(form.elements.followUpDays.value),
+          invitationExpiryDays: Number(form.elements.invitationExpiryDays.value)
         });
-      });
-      $('settings-theme-btn').addEventListener('click', function () {
-        applyTheme(state.theme === 'dark' ? 'light' : 'dark');
-      });
-      applyTheme(state.theme);
-      $('settings-form').addEventListener('submit', async function (e) {
-        e.preventDefault();
-        var form = e.target;
-        var errorEl = $('settings-error');
-        errorEl.hidden = true;
-        try {
-          await api('updateSettings', {
-            followUpDays: Number(form.elements.followUpDays.value),
-            invitationExpiryDays: Number(form.elements.invitationExpiryDays.value)
-          });
-          toast(t('settingsSaved'));
-        } catch (err) {
-          errorEl.textContent = err.message;
-          errorEl.hidden = false;
-        }
-      });
-    }
+        toast(t('settingsSaved'));
+      } catch (err) {
+        errorEl.textContent = err.message;
+        errorEl.hidden = false;
+      }
+    });
   }
   async function loadSettings() {
     var container = $('settings-content');
@@ -3343,9 +3162,6 @@
   // ---------- Activity ----------
   function renderActivity(activity) {
     $('activity-content').innerHTML =
-      '<section class="card activity-summary-box"><h3>' +
-      escapeHtml(t('activitySummaryTitle')) + '</h3><p>' +
-      escapeHtml(t('activitySummaryHint')) + '</p></section>' +
       '<div class="card activity-list-box">' +
       activityListHtml(activity) + '</div>';
   }

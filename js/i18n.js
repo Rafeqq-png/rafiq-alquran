@@ -189,7 +189,7 @@
     ['loadingInvitations', 'جارٍ تحميل الدعوات…', 'Loading invitations…'],
 
     // Student profile
-    ['backToStudents', 'العودة إلى الطلاب', 'Back to students'],
+    ['backToStudents', 'رجوع للطلاب', 'Back to students'],
     ['followingTeachers', 'الأساتذة المتابعون', 'Following teachers'],
     ['noFollowingTeachers', 'لا جلسات بعد', 'No sessions yet'],
     ['lastUpdate', 'آخر تحديث', 'Last update'],
@@ -517,10 +517,10 @@
     ['sessionTypeRecitation', 'تلاوة', 'Recitation'],
 
     // Approved soft-box design (2027-01-01)
-    ['signInTagline', 'متابعة حفظ الطلاب وتلاوتهم ببساطة', 'Track students’ memorization and recitation simply'],
+    ['signInTagline', 'متابعة حفظ وتلاوة الطلاب', 'Track student memorization and recitation'],
     ['signInVerseText', '﴿وَقُل رَّبِّ زِدْنِي عِلْمًا﴾', '“My Lord, increase me in knowledge.”'],
     ['signInVerseSource', 'سورة طه · الآية 114', 'Surah Ta-Ha · Verse 114'],
-    ['signInBoxTitle', 'تسجيل الدخول للمعلمين', 'Teacher sign-in'],
+    ['signInBoxTitle', 'دخول المعلمين', 'Teacher sign-in'],
     ['sessionRememberedBox', 'جلستك تبقى مسجلة على جهازك', 'Your session stays signed in on this device'],
     ['sessionRememberedHint', 'وتقدر تسجل خروج بأي وقت من المزيد', 'You can sign out any time from More'],
     ['dashboardWelcome', 'أهلًا {name}', 'Hello {name}'],
@@ -567,6 +567,9 @@
     ['invitationJoinNoteTitle', 'المعلم ينضم فقط إذا سجل دخول بنفس البريد الذي وصلته الدعوة', 'A teacher joins only by signing in with the invited email'],
     ['activitySummaryTitle', 'آخر العمليات', 'Latest activity'],
     ['activitySummaryHint', 'كل إضافة أو تعديل مسجل باسم المعلم ووقته', 'Every addition or edit is recorded with the teacher and time'],
+    ['reportSearchPlaceholder', 'اسم الطالب أو المعلم', 'Student or teacher name'],
+    ['exportReportFile', 'تصدير ملف', 'Export file'],
+    ['appearanceTitle', 'المظهر', 'Appearance'],
 
     // Errors (mirroring server error codes)
     ['errorOffline', 'أنت غير متصل بالإنترنت. تحقق من اتصالك وحاول مرة أخرى.', 'You are offline. Check your connection and try again.'],
