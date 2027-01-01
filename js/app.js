@@ -86,6 +86,13 @@
     verseIndex: -1,      // home verse/hadith card rotation
     verseShown: false,   // verse already advanced this page load
     resumeVerifyPromise: null, // background exchange after instant reopen
+    historyDepth: 0,     // logical in-app history depth (Android back)
+    historyReady: false, // an app route is in the current history entry
+    initialRoute: null,  // route restored from history.state on refresh
+    overlayGuard: false, // duplicate root entry guarding drawer/modal back
+    ignorePopstateDepth: null, // forward traversal after overlay back-close
+    routeResetNeeded: false, // sign-out/auth rejection: next entry = home
+    enteredTeacherId: null,
     syncTimer: null,
     syncListenersBound: false
   };
@@ -252,6 +259,7 @@
     try { window.localStorage.setItem(LANG_STORAGE_KEY, lang); } catch (e) { /* ignore */ }
     applyStaticTranslations();
     updateCurrentUserLabel();
+    updatePageTitle();
     applyTheme(state.theme || storedTheme());
     if (options.rerender && state.me) rerenderCurrentView();
     if (options.rerender && !state.me && !$('signin-screen').hidden) {
@@ -286,11 +294,31 @@
 
   function updateCurrentUserLabel() {
     if (!state.me) return;
-    var label = state.me.fullName + ' — ' +
-      t(state.me.role === 'admin' ? 'roleAdmin' : 'roleTeacher');
+    var role = t(state.me.role === 'admin' ? 'roleAdmin' : 'roleTeacher');
+    var label = state.me.fullName + ' ، ' + role;
+    if (state.lang !== 'ar') label = state.me.fullName + ', ' + role;
     $('current-user').textContent = label;
     var drawerUser = $('drawer-user');
-    if (drawerUser) drawerUser.textContent = label;
+    if (drawerUser) drawerUser.textContent = state.me.fullName;
+    var drawerRole = $('drawer-role');
+    if (drawerRole) drawerRole.textContent = role;
+    var drawerAvatar = $('drawer-avatar');
+    if (drawerAvatar) {
+      drawerAvatar.textContent =
+        Array.from(String(state.me.fullName || '?').trim())[0] || '?';
+    }
+  }
+  function pageTitleFor(view) {
+    return t({
+      dashboard: 'appName', students: 'studentsTitle',
+      'student-profile': 'profileTitle', teachers: 'teachersTitle',
+      invitations: 'invitationsTitle', reports: 'reportsTitle',
+      settings: 'settingsTitle', activity: 'activityTitle'
+    }[view] || 'appName');
+  }
+  function updatePageTitle() {
+    var title = $('page-title');
+    if (title) title.textContent = pageTitleFor(state.currentView);
   }
 
   // ---------- Theme (dark mode, saved per user on this device) ----------
@@ -311,18 +339,232 @@
     catch (e) { /* ignore */ }
     var btn = $('dark-mode-btn');
     if (btn) {
-      btn.textContent = state.theme === 'dark'
-        ? '☀ ' + t('lightMode') : '🌙 ' + t('darkMode');
       btn.setAttribute('aria-pressed', state.theme === 'dark' ? 'true' : 'false');
+      var label = $('dark-mode-label');
+      var hint = $('dark-mode-hint');
+      if (label) label.textContent = t('darkMode');
+      if (hint) hint.textContent = t(state.theme === 'dark'
+        ? 'moreThemeDarkHint' : 'moreThemeHint');
+      var settingsToggle = $('settings-theme-btn');
+      if (settingsToggle) {
+        settingsToggle.textContent = state.theme === 'dark'
+          ? t('lightMode') : t('darkMode');
+        settingsToggle.setAttribute('aria-pressed',
+          state.theme === 'dark' ? 'true' : 'false');
+      }
     }
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content',
-      state.theme === 'dark' ? '#111827' : '#14532d');
+      state.theme === 'dark' ? '#111827' : '#f6f1e7');
   }
 
-  // ---------- Drawer navigation ----------
+  // ---------- Drawer navigation + Android back history ----------
+  // Every in-app page is a real history entry (history.state only; no
+  // student id in the URL), so Android/TWA back returns to the previous
+  // page inside the app instead of exiting: teachers -> students -> back
+  // lands on teachers again. Refresh restores the current page from the
+  // entry. Drawer/modal are overlays: back closes them first (at the
+  // root page a duplicate guard entry makes that first back close the
+  // overlay instead of leaving the app).
+  var APP_VIEWS = ['dashboard', 'students', 'student-profile', 'teachers',
+    'invitations', 'reports', 'settings', 'activity'];
+  function validHistoryRoute(raw) {
+    if (!raw || raw.rafiqRoute !== 1) return null;
+    if (raw.view === 'signin') {
+      return { view: 'signin', studentId: null,
+        depth: Math.max(0, Number(raw.depth) || 0), guard: !!raw.guard,
+        scrollY: Number(raw.scrollY) || 0 };
+    }
+    if (APP_VIEWS.indexOf(raw.view) === -1) return null;
+    if (raw.view === 'student-profile' && !raw.studentId) return null;
+    return { view: raw.view,
+      studentId: raw.studentId ? String(raw.studentId) : null,
+      depth: Math.max(0, Number(raw.depth) || 0), guard: !!raw.guard,
+      scrollY: Number(raw.scrollY) || 0 };
+  }
+  function historyRouteState(route) {
+    return { rafiqRoute: 1, view: route.view,
+      studentId: route.studentId || null, depth: route.depth || 0,
+      guard: !!route.guard, scrollY: route.scrollY || 0 };
+  }
+  function currentHistoryRoute() {
+    return { view: state.currentView,
+      studentId: state.currentView === 'student-profile'
+        ? state.currentStudentId : null,
+      depth: state.historyDepth, guard: false,
+      scrollY: window.scrollY || 0 };
+  }
+  function replaceHistoryRoute(route) {
+    try {
+      window.history.replaceState(historyRouteState(route), '',
+        window.location.pathname + window.location.search +
+        window.location.hash);
+    } catch (e) { /* history unavailable: navigation still works */ }
+    state.historyDepth = route.depth || 0;
+    state.overlayGuard = !!route.guard;
+    state.historyReady = route.view !== 'signin';
+  }
+  function pushHistoryRoute(route) {
+    // Save scroll on the entry we are leaving, for back restoration.
+    if (state.historyReady) {
+      var leaving = currentHistoryRoute();
+      leaving.guard = state.overlayGuard;
+      try {
+        window.history.replaceState(historyRouteState(leaving), '',
+          window.location.pathname + window.location.search +
+          window.location.hash);
+      } catch (e) { /* ignore */ }
+    }
+    if (state.overlayGuard) {
+      // The duplicate root guard becomes the destination entry, so back
+      // from it lands on the page the overlay was opened from.
+      route.depth = state.historyDepth + 1;
+      route.guard = false;
+      replaceHistoryRoute(route);
+      return;
+    }
+    route.depth = state.historyReady ? state.historyDepth + 1 : 0;
+    route.guard = false;
+    try {
+      window.history.pushState(historyRouteState(route), '',
+        window.location.pathname + window.location.search +
+        window.location.hash);
+    } catch (e) { /* ignore */ }
+    state.historyDepth = route.depth;
+    state.overlayGuard = false;
+    state.historyReady = route.view !== 'signin';
+  }
+  function ensureOverlayGuard() {
+    if (!state.me || !state.historyReady || state.historyDepth > 0 ||
+        state.overlayGuard) return;
+    var route = currentHistoryRoute();
+    route.guard = true;
+    route.depth = state.historyDepth;
+    try {
+      window.history.pushState(historyRouteState(route), '',
+        window.location.pathname + window.location.search +
+        window.location.hash);
+      state.overlayGuard = true;
+    } catch (e) { /* ignore */ }
+  }
+  function resetHistoryToSignIn() {
+    state.routeResetNeeded = true;
+    state.initialRoute = null;
+    replaceHistoryRoute({ view: 'signin', studentId: null,
+      depth: state.historyDepth, guard: false, scrollY: 0 });
+  }
+  function loadView(view) {
+    if (view === 'dashboard') return loadDashboard();
+    if (view === 'students') return loadStudents();
+    if (view === 'teachers') return loadTeachers();
+    if (view === 'invitations') return loadInvitations();
+    if (view === 'reports') return renderReportsView();
+    if (view === 'settings') return loadSettings();
+    if (view === 'activity') return loadActivity();
+    return null;
+  }
+  function navigateTo(view, options) {
+    options = options || {};
+    if (!state.me || APP_VIEWS.indexOf(view) === -1 ||
+        view === 'student-profile') return;
+    setDrawer(false);
+    if (view === state.currentView && state.historyReady &&
+        !options.force) {
+      window.scrollTo(0, 0); // tapping the active tab: top, no new entry
+      if (options.force) loadView(view);
+      return;
+    }
+    if (options.history === 'replace') {
+      replaceHistoryRoute({ view: view, studentId: null,
+        depth: state.historyDepth, guard: false, scrollY: 0 });
+    } else if (options.history !== 'none') {
+      pushHistoryRoute({ view: view, studentId: null, scrollY: 0 });
+    }
+    showView(view);
+    window.scrollTo(0, 0);
+    loadView(view);
+  }
+  function restoreHistoryRoute(route) {
+    state.historyDepth = route.depth;
+    state.overlayGuard = !!route.guard;
+    state.historyReady = true;
+    setDrawer(false);
+    if (state.me && state.me.role !== 'admin' &&
+        (route.view === 'invitations' || route.view === 'settings')) {
+      route = { view: 'dashboard', studentId: null, depth: route.depth,
+        guard: false, scrollY: 0 };
+      replaceHistoryRoute(route);
+    }
+    var done;
+    if (route.view === 'student-profile' && state.bundle &&
+        !state.bundleDirty && !state.bundle.profiles[route.studentId]) {
+      route = { view: 'students', studentId: null, depth: route.depth,
+        guard: false, scrollY: 0 };
+      replaceHistoryRoute(route);
+    }
+    if (route.view === 'student-profile') {
+      done = openStudentProfile(route.studentId, { history: 'none' });
+    } else {
+      showView(route.view);
+      done = loadView(route.view);
+    }
+    var restoreScroll = function () {
+      window.scrollTo(0, route.scrollY || 0);
+    };
+    if (done && done.then) done.then(restoreScroll, restoreScroll);
+    else if (window.requestAnimationFrame) {
+      window.requestAnimationFrame(restoreScroll);
+    } else restoreScroll();
+  }
+  function onPopState(event) {
+    var route = validHistoryRoute(event.state);
+    if (state.ignorePopstateDepth != null && route &&
+        route.depth === state.ignorePopstateDepth) {
+      state.ignorePopstateDepth = null; // forward after overlay close
+      return;
+    }
+    if (!state.me) {
+      // Signed out / rejected: back must never resurrect an app page.
+      // Convert each app entry it crosses to sign-in and keep going, so
+      // one back press from sign-in still leaves the app normally
+      // instead of trapping the user in a forward/back loop.
+      if (route && route.view !== 'signin') {
+        replaceHistoryRoute({ view: 'signin', studentId: null,
+          depth: route.depth, guard: false, scrollY: 0 });
+        window.history.back();
+      }
+      return;
+    }
+    var dialog = $('modal');
+    if (dialog && dialog.open) {
+      closeModal();
+      state.ignorePopstateDepth = state.historyDepth;
+      window.history.forward();
+      return;
+    }
+    if ($('drawer').classList.contains('is-open')) {
+      setDrawer(false);
+      state.ignorePopstateDepth = state.historyDepth;
+      window.history.forward();
+      return;
+    }
+    if (!route || route.view === 'signin') return;
+    if (route.view === state.currentView &&
+        route.depth === state.historyDepth &&
+        (route.view !== 'student-profile' ||
+         route.studentId === state.currentStudentId) &&
+        (state.overlayGuard || route.guard)) {
+      // Duplicate root guard entry: skip it so back reaches the page
+      // before the overlay (or exits only from the real root).
+      state.overlayGuard = false;
+      window.history.back();
+      return;
+    }
+    restoreHistoryRoute(route);
+  }
   function setDrawer(open) {
     var drawer = $('drawer');
+    if (open) ensureOverlayGuard();
     drawer.classList.toggle('is-open', open);
     drawer.setAttribute('aria-hidden', open ? 'false' : 'true');
     $('drawer-scrim').hidden = !open;
@@ -859,6 +1101,7 @@
     var dialog = $('modal');
     if (dialog && dialog.open) dialog.close();
     setDrawer(false);
+    resetHistoryToSignIn();
     showSignIn(message);
   }
   async function api(action, payload, opts) {
@@ -974,7 +1217,7 @@
       // Strip the token from the address bar/history immediately.
       var url = new URL(window.location.href);
       url.searchParams.delete('invite');
-      window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+      window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
     } else {
       try { state.inviteToken = window.sessionStorage.getItem(INVITE_STORAGE_KEY); }
       catch (e) { state.inviteToken = null; }
@@ -1083,7 +1326,6 @@
       var isAdmin = res.teacher.role === 'admin';
       $('nav-invitations').hidden = !isAdmin;
       $('nav-settings').hidden = !isAdmin;
-      $('invite-teacher-btn').hidden = !isAdmin;
       updateCurrentUserLabel();
       if (I18n.isSupported(res.teacher.preferredLanguage) &&
           res.teacher.preferredLanguage !== state.lang) {
@@ -1330,6 +1572,7 @@
     state.sessionVerified = false;
     clearBundleState();
     stopBackgroundSync();
+    resetHistoryToSignIn();
   }
 
   function signOut() {
@@ -1353,6 +1596,8 @@
     state.idToken = null;
     state.me = null;
     state.currentProfile = null;
+    setDrawer(false);
+    resetHistoryToSignIn();
     showSignIn(t('signedOut'));
   }
 
@@ -1379,9 +1624,36 @@
     var isAdmin = state.me.role === 'admin';
     $('nav-invitations').hidden = !isAdmin;
     $('nav-settings').hidden = !isAdmin;
-    $('invite-teacher-btn').hidden = !isAdmin;
     updateCurrentUserLabel();
-    showView('dashboard');
+    // Restore the page from history.state on refresh/reopen (Android
+    // back then walks the same entries); a fresh sign-in, sign-out or
+    // account switch starts at home. Admin-only/profile routes that no
+    // longer apply fall back safely.
+    var accountSwitched = !!(state.enteredTeacherId && state.me &&
+      state.enteredTeacherId !== state.me.teacherId);
+    var route = null;
+    if (!accountSwitched && !state.routeResetNeeded && state.initialRoute) {
+      route = { view: state.initialRoute.view,
+        studentId: state.initialRoute.studentId,
+        depth: state.initialRoute.depth, guard: state.initialRoute.guard,
+        scrollY: state.initialRoute.scrollY };
+    } else if (!accountSwitched && !state.routeResetNeeded &&
+        state.historyReady) {
+      route = currentHistoryRoute();
+    } else {
+      route = { view: 'dashboard', studentId: null,
+        depth: state.historyDepth, guard: false, scrollY: 0 };
+    }
+    if (!isAdmin && (route.view === 'invitations' ||
+        route.view === 'settings')) {
+      route = { view: 'dashboard', studentId: null,
+        depth: route.depth, guard: false, scrollY: 0 };
+    }
+    state.initialRoute = null;
+    state.routeResetNeeded = false;
+    state.enteredTeacherId = state.me.teacherId;
+    replaceHistoryRoute(route);
+    showView(route.view);
     // Paint instantly from the preloaded/cached bundle when we have one;
     // otherwise ONE bootstrap call fills every screen at once.
     var haveBundle = false;
@@ -1403,24 +1675,51 @@
         }
       }
     }
+    if (route.view === 'student-profile' && haveBundle && state.bundle &&
+        !state.bundle.profiles[route.studentId]) {
+      route = { view: 'students', studentId: null, depth: route.depth,
+        guard: false, scrollY: 0 };
+      replaceHistoryRoute(route);
+      showView('students');
+    }
     if (haveBundle && state.bundle && !state.bundleDirty) {
-      renderDashboard(state.bundle.dashboard);
+      if (route.view === 'dashboard') {
+        renderDashboard(state.bundle.dashboard);
+      } else if (route.view === 'student-profile') {
+        openStudentProfile(route.studentId, { history: 'none' });
+      } else {
+        loadView(route.view);
+      }
+      if (route.scrollY) window.scrollTo(0, route.scrollY);
       // Cached preview: the background exchange carries the fresh
       // bundle, so no parallel sync (it would race token rotation).
       if (!opts.cachedPreview) {
         syncBundle({ rerender: true }).catch(function () {});
       }
-    } else {
+    } else if (route.view === 'dashboard') {
       if (!state.bundle) {
         $('dashboard-content').innerHTML = '<p class="empty-state">' +
           escapeHtml(t('loadingDashboard')) + '</p>';
       }
       try {
         await syncBundle({ force: true });
-        if (state.bundle) renderDashboard(state.bundle.dashboard);
+        if (state.bundle && state.currentView === 'dashboard') {
+          renderDashboard(state.bundle.dashboard);
+        }
       } catch (err) {
         showGlobalError(err.message, function () { enterApp(); });
       }
+    } else if (route.view === 'student-profile') {
+      openStudentProfile(route.studentId, { history: 'none' });
+    } else if (route.view === 'reports') {
+      renderReportsView();
+      syncBundle({ force: true }).then(function () {
+        if (state.currentView === 'reports' && !state.currentReport) {
+          renderReportsView();
+        }
+      }).catch(function () {});
+    } else {
+      loadView(route.view);
     }
     // Cached preview starts background sync only after verification
     // (verifyResumedSession), never before it.
@@ -1537,6 +1836,7 @@
     });
     hideGlobalError();
     setDrawer(false);
+    updatePageTitle();
   }
 
   // ---------- Shared rendering ----------
@@ -1613,9 +1913,15 @@
     var fields = (item.changedFields && item.changedFields.length)
       ? '<div class="muted">' + escapeHtml(t('changedFields')) + ': ' +
         escapeHtml(item.changedFields.map(fieldLabel).join(state.lang === 'ar' ? '\u060c ' : ', ')) + '</div>' : '';
-    return '<li class="activity-item"><strong>' + escapeHtml(label) + '</strong>' + student +
+    var initial = Array.from(String(item.studentName ||
+      item.teacherName || '?').trim())[0] || '?';
+    return '<li class="activity-item"><span class="activity-avatar" ' +
+      'aria-hidden="true">' + escapeHtml(initial) + '</span>' +
+      '<div class="activity-main"><strong>' + escapeHtml(label) +
+      '</strong>' + student +
       '<div class="muted">' + escapeHtml(t('byTeacher', { name: item.teacherName || '—' })) +
-      ' • ' + fmtDateTime(item.timestamp) + '</div>' + fields + '</li>';
+      ' • ' + fmtDateTime(item.timestamp) + '</div>' + fields +
+      '</div></li>';
   }
   function activityListHtml(items) {
     if (!items || !items.length) {
@@ -1654,12 +1960,18 @@
         : staleDays === 0 ? fmtDate(student.lastActivityAt)
         : t('daysAgo', { days: fmtNum(staleDays) }))]
       .filter(Boolean).join(' · ');
+    var initial = Array.from(String(student.fullName || '?').trim())[0] || '?';
     return '<li><div class="card student-card">' +
-      '<div class="card-top"><button type="button" class="student-name-btn" ' +
+      '<div class="card-top"><span class="student-avatar" ' +
+      'aria-hidden="true">' + escapeHtml(initial) + '</span>' +
+      '<div class="student-card-heading">' +
+      '<button type="button" class="student-name-btn" ' +
       'data-student-id="' + escapeHtml(student.studentId) + '">' +
-      '<span class="student-name">' + escapeHtml(student.fullName) + '</span></button>' +
-      '<span>' + statusBadge(student.status) + ' ' + attention + '</span></div>' +
-      '<div class="meta-line">' + escapeHtml(metaLine) + '</div>' +
+      '<span class="student-name">' + escapeHtml(student.fullName) +
+      '</span></button>' +
+      '<div class="meta-line">' + escapeHtml(metaLine) + '</div></div>' +
+      '<span class="student-card-badges">' + statusBadge(student.status) +
+      ' ' + attention + '</span></div>' +
       '<div class="card-progress">' + escapeHtml(t('memorizationLabel')) +
       ' <strong>' + escapeHtml(t('ayahsCount', { count: fmtNum(memoAyahs) })) +
       '</strong> <span class="muted">(' + fmtNum(memoPct) + '%)</span>' +
@@ -1770,17 +2082,36 @@
     var prevSearchValue = prevSearch ? prevSearch.value : '';
     var s = data.stats;
     var needs = data.needsFollowUpStudents || [];
-    // Cleaner dashboard (2027-01-01): one summary strip, one action row,
-    // attention only when needed, then latest sessions. Activity stays
-    // in المزيد, so it is not duplicated here.
+    // Approved soft-box dashboard: welcome + search box, follow-up box,
+    // latest-sessions box. Every section is its own soft box.
+    var firstName = String((state.me && state.me.fullName) || '')
+      .trim().split(/\s+/)[0] || '';
     container.innerHTML =
-      '<section class="dashboard-summary" aria-label="' +
-      escapeHtml(t('dashboardTitle')) + '">' +
+      '<section class="card dashboard-summary dashboard-welcome" ' +
+      'aria-label="' + escapeHtml(t('dashboardTitle')) + '">' +
+      '<h3>' + escapeHtml(t('dashboardWelcome', { name: firstName })) +
+      '</h3><p class="dashboard-welcome-summary">' +
+      escapeHtml(t('dashboardWelcomeSummary', {
+        students: fmtNum(s.totalStudents || 0),
+        teachers: fmtNum(s.totalTeachers || 0),
+        needs: fmtNum(s.needsFollowUp || 0)
+      })) + '</p>' +
+      '<div class="dashboard-metrics visually-hidden">' +
       summaryMetric(s.totalStudents, t('statTotalStudents')) +
       summaryMetric(s.activeStudents, t('statActiveStudents')) +
       summaryMetric(s.totalTeachers, t('statTotalTeachers')) +
       summaryMetric(s.needsFollowUp, t('statNeedsFollowUp'),
-        s.needsFollowUp > 0) +
+        s.needsFollowUp > 0) + '</div>' +
+      '<div class="dashboard-actions">' +
+      '<button type="button" id="dashboard-add-student-btn" ' +
+      'class="btn btn-primary dashboard-add-student">' +
+      escapeHtml(t('addStudent')) + '</button>' +
+      '<form id="quick-search" class="quick-search-row" role="search">' +
+      '<input type="search" id="quick-search-input" aria-label="' +
+      escapeHtml(t('quickSearchLabel')) + '" placeholder="' +
+      escapeHtml(t('quickSearchPlaceholder')) + '">' +
+      '<button type="submit" class="btn btn-primary search-submit" ' +
+      'aria-label="' + escapeHtml(t('search')) + '">⌕</button></form></div>' +
       '<div class="dashboard-summary-foot">' +
       escapeHtml(t('statArchivedStudents')) + ': ' +
       fmtNum(s.archivedStudents || 0) + '</div></section>' +
@@ -1796,30 +2127,24 @@
           needs.map(studentCardHtml).join('') + '</ul></section>'
         : '<p class="dashboard-clear"><span aria-hidden="true">✓</span> ' +
           escapeHtml(t('needsFollowUpEmpty')) + '</p>') +
-      '<div class="dashboard-actions">' +
-      '<form id="quick-search" class="quick-search-row" role="search">' +
-      '<input type="search" id="quick-search-input" aria-label="' +
-      escapeHtml(t('quickSearchLabel')) + '" placeholder="' +
-      escapeHtml(t('quickSearchPlaceholder')) + '">' +
-      '<button type="submit" class="btn btn-primary">' +
-      escapeHtml(t('search')) + '</button></form>' +
-      '<button type="button" id="dashboard-add-student-btn" ' +
-      'class="btn btn-primary dashboard-add-student">+ ' +
-      escapeHtml(t('addStudent')) + '</button></div>' +
       '<section class="card dashboard-recent">' +
       '<div class="dashboard-section-head"><h3>' +
-      escapeHtml(t('recentSessionsTitle')) + '</h3></div>' +
+      escapeHtml(t('recentSessionsTitle')) + '</h3>' +
+      '<button type="button" class="text-link" id="recent-view-all">' +
+      escapeHtml(t('viewAll')) + '</button></div>' +
       recentSessionsHtml() + '</section>';
     bindStudentCards(container);
     if (prevSearchValue) $('quick-search-input').value = prevSearchValue;
     $('quick-search').addEventListener('submit', function (e) {
       e.preventDefault();
       $('filter-search').value = $('quick-search-input').value.trim();
-      showView('students');
-      loadStudents();
+      navigateTo('students');
     });
     $('dashboard-add-student-btn').addEventListener('click', function () {
       openStudentForm(null);
+    });
+    $('recent-view-all').addEventListener('click', function () {
+      navigateTo('students');
     });
   }
   async function loadDashboard() {
@@ -1871,7 +2196,7 @@
         escapeHtml(t('studentsEmpty')) + '</div>';
       return;
     }
-    container.innerHTML = '<p class="muted">' +
+    container.innerHTML = '<p class="results-count muted">' +
       escapeHtml(t('resultsCount', { count: fmtNum(data.students.length) })) + '</p>' +
       '<ul class="student-list">' + data.students.map(studentCardHtml).join('') + '</ul>';
     bindStudentCards(container);
@@ -1916,8 +2241,17 @@
   }
 
   // ---------- Student profile ----------
-  async function openStudentProfile(studentId) {
+  async function openStudentProfile(studentId, options) {
+    options = options || {};
+    var sameProfile = state.currentView === 'student-profile' &&
+      state.currentStudentId === studentId;
     state.currentStudentId = studentId;
+    setDrawer(false);
+    if (options.history !== 'none' && !sameProfile && state.me) {
+      pushHistoryRoute({ view: 'student-profile', studentId: studentId,
+        scrollY: 0 });
+      window.scrollTo(0, 0);
+    }
     showView('student-profile');
     loadCachedBundle();
     if (state.bundle && !state.bundleDirty &&
@@ -1976,10 +2310,11 @@
       '<div class="profile-actions"><button type="button" class="btn btn-small" id="edit-student-btn">' +
       escapeHtml(t('editStudent')) + '</button>' + archiveBtn + '</div></section>' +
 
-      '<section class="card profile-section"><div class="profile-section-head"><h3>' +
+      totalCardsHtml(data) +
+      '<section class="card profile-section achievement-box"><div class="profile-section-head"><h3>' +
       escapeHtml(t('achievementTitle')) + '</h3><span class="profile-section-note">' +
       escapeHtml(t('totalSessions')) + ': ' + fmtNum(a.totalSessions || 0) +
-      '</span></div>' + totalCardsHtml(data) +
+      '</span></div>' +
       '<div class="achievement-grid">' +
       achievementStat(fmtNum(a.memorizedSurahCount || 0), t('memorizedSurahCount')) +
       achievementStat(fmtNum(a.memorizedAjzaApprox || 0), t('memorizedAjzaApprox')) +
@@ -1996,11 +2331,15 @@
         : '—') +
       '</div></section>' +
 
-      '<section class="card profile-section"><div class="profile-section-head"><h3>' +
-      escapeHtml(t('perTeacherTitle')) + '</h3></div>' +
+      '<section class="card profile-section followup-box"><div class="profile-section-head"><h3>' +
+      escapeHtml(t('followUpBoxTitle')) + '</h3><span class="profile-section-note">' +
+      escapeHtml(t('perTeacherTitle')) + '</span></div>' +
       perTeacherHtml(data.perTeacher) + '</section>' +
 
-      '<section class="card profile-section profile-history">' +
+      '<section class="card profile-section profile-history last-session-box">' +
+      '<div class="profile-section-head"><h3>' +
+      escapeHtml(t('lastSessionBoxTitle')) + '</h3><span class="profile-section-note">' +
+      escapeHtml(t('allSessions')) + '</span></div>' +
       '<div class="profile-tabs" role="tablist" aria-label="' +
       escapeHtml(t('profileHistory')) + '">' +
       profileTab('memorization', t('sessionKindMemorization'), true) +
@@ -2145,7 +2484,7 @@
     var lastRead = recSessions[0]
       ? recitationRangeLabel(recSessions[0]) : '—';
     return '<div class="profile-progress-grid"><div class="total-card memorization">' +
-      '<div class="total-label">' + escapeHtml(t('memorizationTotalTitle')) + '</div>' +
+      '<div class="total-head"><span class="total-label">' + escapeHtml(t('sessionKindMemorization')) + '</span><span class="total-details">' + escapeHtml(t('details')) + '</span></div>' +
       '<div class="total-value">' +
       escapeHtml(t('ayahsCount', { count: fmtNum(a.memorizedAyahs || 0) })) + '</div>' +
       '<div class="total-sub">' + fmtNum(a.memorizedPercent || 0) + '% · ' +
@@ -2156,9 +2495,12 @@
       '<button type="button" class="btn btn-light" id="total-add-memorization-btn">' +
       escapeHtml(memNext) + '</button></div>' +
       '<div class="total-card khatma">' +
-      '<div class="total-label">' + escapeHtml(t('khatmaTotalTitle')) +
+      '<div class="total-head"><span class="total-label">' +
+      escapeHtml(t('sessionKindRecitation')) +
       (active ? ' · ' + escapeHtml(t('khatmaNumber',
-        { number: fmtNum(active.khatmaNumber) })) : '') + '</div>' +
+        { number: fmtNum(active.khatmaNumber) })) : '') +
+      '</span><span class="total-details">' + escapeHtml(t('details')) +
+      '</span></div>' +
       '<div class="total-value">' +
       escapeHtml(t('ayahsCount',
         { count: fmtNum(active ? active.readAyahs || 0 : 0) })) + '</div>' +
@@ -2376,31 +2718,66 @@
     {
       var isAdmin = state.me.role === 'admin';
       var joiner = state.lang === 'ar' ? '\u060c ' : ', ';
+      var activeCount = data.teachers.filter(function (teacher) {
+        return teacher.status === 'active';
+      }).length;
       container.innerHTML =
-        (isAdmin ? '' : '<p class="muted">' + escapeHtml(t('teachersAdminOnlyNote')) + '</p>') +
+        '<section class="card teachers-summary-box"><h3>' +
+        escapeHtml(t('activeTeachersSummary',
+          { count: fmtNum(activeCount) })) + '</h3><p>' +
+        escapeHtml(t('allTeachersFollowAll')) + '</p></section>' +
+        (isAdmin ? '' : '<p class="card muted">' +
+          escapeHtml(t('teachersAdminOnlyNote')) + '</p>') +
         '<ul class="teacher-list">' + data.teachers.map(function (teacher) {
-          var students = (teacher.studentsFollowed || []).map(function (s) { return s.fullName; }).join(joiner);
-          return '<li class="card"><div class="card-top"><span class="student-name">' +
-            escapeHtml(teacher.fullName) + '</span><span>' +
-            (teacher.role === 'admin'
-              ? '<span class="badge admin">' + escapeHtml(t('roleAdmin')) + '</span> ' : '') +
-            statusBadge(teacher.status) + '</span></div>' +
+          var students = (teacher.studentsFollowed || [])
+            .map(function (st) { return st.fullName; }).join(joiner);
+          var initial = Array.from(String(teacher.fullName || '?')
+            .trim())[0] || '?';
+          return '<li class="card teacher-card"><div class="card-top">' +
+            '<span class="teacher-card-avatar" aria-hidden="true">' +
+            escapeHtml(initial) + '</span>' +
+            '<div class="teacher-card-heading"><span class="student-name">' +
+            escapeHtml(teacher.fullName) + '</span>' +
+            '<span class="muted">' + escapeHtml(roleLabel(teacher.role)) +
+            ' ، ' + escapeHtml(t(teacher.status === 'active'
+              ? 'statusActive' : 'statusInactive')) + '</span></div>' +
+            '<span>' + (teacher.role === 'admin'
+              ? '<span class="badge admin">' + escapeHtml(t('roleAdmin')) +
+                '</span> ' : '') + statusBadge(teacher.status) +
+            '</span></div>' +
             '<dl class="meta-grid">' + meta(t('email'), teacher.email) +
-            meta(t('studentsFollowedCount'), fmtNum(teacher.studentsFollowedCount || 0)) +
+            meta(t('studentsFollowedCount'),
+              fmtNum(teacher.studentsFollowedCount || 0)) +
             meta(t('totalSessions'), fmtNum(teacher.sessionCount || 0)) +
-            meta(t('memorizationSessionsCount'), fmtNum(teacher.memorizationSessions || 0)) +
-            meta(t('recitationSessionsCount'), fmtNum(teacher.recitationSessions || 0)) +
-            '</dl>' +
+            meta(t('memorizationSessionsCount'),
+              fmtNum(teacher.memorizationSessions || 0)) +
+            meta(t('recitationSessionsCount'),
+              fmtNum(teacher.recitationSessions || 0)) + '</dl>' +
             (students
-              ? '<p class="muted">' + escapeHtml(t('studentsFollowed')) + ': ' +
-                escapeHtml(students) + '</p>'
-              : '<p class="muted">' + escapeHtml(t('noStudentsFollowed')) + '</p>') +
+              ? '<p class="muted">' + escapeHtml(t('studentsFollowed')) +
+                ': ' + escapeHtml(students) + '</p>'
+              : '<p class="muted">' + escapeHtml(t('noStudentsFollowed')) +
+                '</p>') +
             (isAdmin
-              ? '<button type="button" class="btn btn-small" data-edit-teacher="' +
-                escapeHtml(teacher.teacherId) + '">' + escapeHtml(t('editAccount')) + '</button>'
-              : '') +
+              ? '<button type="button" class="btn btn-small" ' +
+                'data-edit-teacher="' + escapeHtml(teacher.teacherId) +
+                '">' + escapeHtml(t('editAccount')) + '</button>' : '') +
             '</li>';
-        }).join('') + '</ul>';
+        }).join('') + '</ul>' +
+        (isAdmin
+          ? '<section class="card invite-teacher-box"><h3>' +
+            escapeHtml(t('inviteFormTitle')) + '</h3><p>' +
+            escapeHtml(t('inviteNewTeacherHint')) + '</p>' +
+            '<button type="button" id="teachers-invite-btn" ' +
+            'class="btn btn-primary full-btn">' +
+            escapeHtml(t('sendInviteShort')) + '</button></section>' : '') +
+        '<section class="card permissions-box"><h3>' +
+        escapeHtml(t('teacherPermissionsTitle')) + '</h3><p>' +
+        escapeHtml(t('teacherPermissionsBody')) + '</p></section>';
+      var inviteBtn = $('teachers-invite-btn');
+      if (inviteBtn) inviteBtn.addEventListener('click', function () {
+        navigateTo('invitations');
+      });
       container.querySelectorAll('[data-edit-teacher]').forEach(function (btn) {
         btn.addEventListener('click', function () {
           var teacher = state.teachers.find(function (x) { return x.teacherId === btn.dataset.editTeacher; });
@@ -2441,7 +2818,7 @@
   async function loadInvitations() {
     var container = $('invitations-content');
     if (state.me.role !== 'admin') {
-      container.innerHTML = '<p class="muted">' +
+      container.innerHTML = '<p class="results-count muted">' +
         escapeHtml(t('invitationsAdminOnlyNote')) + '</p>';
       return;
     }
@@ -2453,7 +2830,7 @@
       try { migration = await api('migrationReport', {}); } catch (e) { /* section stays empty */ }
       state.migration = migration;
       container.innerHTML =
-        '<div class="card"><h3 class="section-title">' + escapeHtml(t('inviteFormTitle')) + '</h3>' +
+        '<div class="card invite-form-box"><h3 class="section-title">' + escapeHtml(t('inviteFormTitle')) + '</h3>' +
         '<form id="invite-form" class="form-grid">' +
         '<div class="form-grid two">' +
         '<label>' + escapeHtml(t('inviteNameLabel')) +
@@ -2465,13 +2842,25 @@
         '<label>' + escapeHtml(t('inviteRoleLabel')) + '<select name="role">' +
         '<option value="teacher">' + escapeHtml(t('roleTeacher')) + '</option>' +
         '<option value="admin">' + escapeHtml(t('roleAdmin')) + '</option></select></label>' +
-        '<div><button type="submit" class="btn btn-primary">' +
+        '<div><button type="submit" class="btn btn-primary full-btn">' +
         escapeHtml(t('sendInvitation')) + '</button></div>' +
         '<p id="invite-form-error" class="error-text" role="alert" hidden></p>' +
         '</form></div>' +
+        '<section class="card pending-invitations-box"><h3>' +
+        escapeHtml(t('pendingInvitationsTitle')) + '</h3>' +
         (state.invitations.length
-          ? '<ul class="invitation-list">' + state.invitations.map(invitationCardHtml).join('') + '</ul>'
-          : '<div class="card empty-state">' + escapeHtml(t('invitationsEmpty')) + '</div>') +
+          ? '<ul class="invitation-list">' +
+            state.invitations.map(invitationCardHtml).join('') + '</ul>'
+          : '<div class="pending-empty"><span class="drawer-icon ' +
+            'tone-cream" aria-hidden="true">✉</span><strong>' +
+            escapeHtml(t('noPendingInvitations')) + '</strong><span>' +
+            escapeHtml(t('pendingInvitationsHint')) + '</span><small>' +
+            escapeHtml(t('invitationValidityNote', { days: fmtNum(
+              (state.bundle && state.bundle.settings &&
+               state.bundle.settings.invitationExpiryDays) || 7) })) +
+            '</small></div>') + '</section>' +
+        '<section class="card invitation-join-note"><strong>' +
+        escapeHtml(t('invitationJoinNoteTitle')) + '</strong></section>' +
         migrationSectionHtml(migration);
       $('invite-form').addEventListener('submit', onInviteSubmit);
       container.querySelectorAll('[data-migrate-teacher]').forEach(function (btn) {
@@ -2529,7 +2918,7 @@
   function migrationSectionHtml(migration) {
     var unbound = (migration && migration.unboundTeachers) || [];
     var duplicates = (migration && migration.duplicateEmails) || [];
-    var html = '<div class="card"><h3 class="section-title">' +
+    var html = '<div class="card migration-box"><h3 class="section-title">' +
       escapeHtml(t('migrationTitle')) + '</h3><p class="muted">' +
       escapeHtml(t('migrationHint')) + '</p>';
     duplicates.forEach(function (d) {
@@ -2703,36 +3092,90 @@
         return '<option value="' + escapeHtml(teacher.teacherId) + '">' +
           escapeHtml(teacher.fullName) + '</option>';
       }).join('');
+    var stats = (state.bundle && state.bundle.dashboard &&
+      state.bundle.dashboard.stats) || {};
+    var reportTypes = [
+      ['student', 'reportStudent', 'reportStudentHint'],
+      ['progress', 'reportProgress', 'reportProgressHint'],
+      ['teacherSessions', 'reportTeacherSessions',
+        'reportTeacherSessionsHint'],
+      ['needsFollowUp', 'reportNeedsFollowUp', 'reportNeedsHint'],
+      ['completedKhatmas', 'reportCompletedKhatmas', 'reportKhatmasHint']
+    ];
     container.innerHTML =
-      '<form id="report-filters" class="filters card">' +
-      '<label>' + escapeHtml(t('reportType')) + '<select id="report-type">' +
-      '<option value="student">' + escapeHtml(t('reportStudent')) + '</option>' +
-      '<option value="progress">' + escapeHtml(t('reportProgress')) + '</option>' +
-      '<option value="teacherSessions">' + escapeHtml(t('reportTeacherSessions')) + '</option>' +
-      '<option value="needsFollowUp">' + escapeHtml(t('reportNeedsFollowUp')) + '</option>' +
-      '<option value="completedKhatmas">' + escapeHtml(t('reportCompletedKhatmas')) + '</option>' +
-      '</select></label>' +
+      '<div class="report-stats">' +
+      '<section class="card report-stat report-stat-green"><strong>' +
+      fmtNum(stats.activeStudents || 0) + '</strong><span>' +
+      escapeHtml(t('statActiveStudents')) + '</span></section>' +
+      '<section class="card report-stat report-stat-cream"><strong>' +
+      fmtNum(stats.needsFollowUp || 0) + '</strong><span>' +
+      escapeHtml(t('statNeedsFollowUp')) + '</span></section></div>' +
+      '<form id="report-filters" class="filters card report-types-box">' +
+      '<h3>' + escapeHtml(t('reportTypesTitle')) + '</h3>' +
+      '<div class="report-type-list" role="radiogroup" aria-label="' +
+      escapeHtml(t('reportType')) + '">' +
+      reportTypes.map(function (type, index) {
+        return '<button type="button" class="report-type-row' +
+          (index === 0 ? ' is-active' : '') + '" data-report-type="' +
+          type[0] + '" role="radio" aria-checked="' +
+          (index === 0 ? 'true' : 'false') + '">' +
+          '<span class="drawer-icon ' +
+          (index % 2 ? 'tone-cream' : 'tone-green') +
+          '" aria-hidden="true">▥</span>' +
+          '<span class="report-type-text"><strong>' +
+          escapeHtml(t(type[1])) + '</strong><small>' +
+          escapeHtml(t(type[2])) + '</small></span></button>';
+      }).join('') + '</div>' +
+      '<label class="visually-hidden">' + escapeHtml(t('reportType')) +
+      '<select id="report-type">' +
+      reportTypes.map(function (type) {
+        return '<option value="' + type[0] + '">' +
+          escapeHtml(t(type[1])) + '</option>';
+      }).join('') + '</select></label>' +
+      '<details class="advanced-filters report-advanced">' +
+      '<summary>' + escapeHtml(t('advancedFilters')) + '</summary>' +
+      '<div class="advanced-filter-grid">' +
       '<label>' + escapeHtml(t('reportSearch')) +
       '<input type="search" id="report-search" autocomplete="off"></label>' +
       '<label>' + escapeHtml(t('filterTeacher')) +
       '<select id="report-teacher">' + teacherOptions + '</select></label>' +
-      '<label>' + escapeHtml(t('filterStatus')) + '<select id="report-status">' +
+      '<label>' + escapeHtml(t('filterStatus')) +
+      '<select id="report-status">' +
       '<option value="">' + escapeHtml(t('all')) + '</option>' +
-      '<option value="active">' + escapeHtml(t('statusActive')) + '</option>' +
-      '<option value="inactive">' + escapeHtml(t('statusInactive')) + '</option>' +
-      '<option value="archived">' + escapeHtml(t('statusArchived')) + '</option>' +
-      '</select></label>' +
+      '<option value="active">' + escapeHtml(t('statusActive')) +
+      '</option><option value="inactive">' +
+      escapeHtml(t('statusInactive')) + '</option>' +
+      '<option value="archived">' + escapeHtml(t('statusArchived')) +
+      '</option></select></label>' +
       '<label>' + escapeHtml(t('dateFrom')) +
       '<input type="date" id="report-date-from"></label>' +
       '<label>' + escapeHtml(t('dateTo')) +
-      '<input type="date" id="report-date-to"></label>' +
-      '<div class="card-actions"><button type="submit" class="btn btn-primary">' +
-      escapeHtml(t('runReport')) + '</button>' +
-      '<button type="button" class="btn" id="report-export" disabled>' +
-      escapeHtml(t('exportCsv')) + '</button>' +
-      '<button type="button" class="btn" id="report-print" disabled>' +
-      escapeHtml(t('printReport')) + '</button></div></form>' +
+      '<input type="date" id="report-date-to"></label></div></details>' +
+      '<div class="card-actions report-run-actions">' +
+      '<button type="submit" class="btn btn-primary full-btn">' +
+      escapeHtml(t('runReport')) + '</button></div></form>' +
+      '<section class="card export-box"><h3>' +
+      escapeHtml(t('exportShareTitle')) + '</h3><p>' +
+      escapeHtml(t('exportShareHint')) + '</p>' +
+      '<div class="export-actions">' +
+      '<button type="button" class="btn btn-gold full-btn" ' +
+      'id="report-export" disabled>' + escapeHtml(t('exportReport')) +
+      '</button><button type="button" class="btn" id="report-print" ' +
+      'disabled>' + escapeHtml(t('printReport')) + '</button></div>' +
+      '<p class="muted export-csv-note">' + escapeHtml(t('exportCsv')) +
+      '</p></section>' +
       '<div id="report-result"></div>';
+    container.querySelectorAll('[data-report-type]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        $('report-type').value = btn.dataset.reportType;
+        container.querySelectorAll('[data-report-type]')
+          .forEach(function (item) {
+            var active = item === btn;
+            item.classList.toggle('is-active', active);
+            item.setAttribute('aria-checked', active ? 'true' : 'false');
+          });
+      });
+    });
     $('report-filters').addEventListener('submit', function (e) {
       e.preventDefault(); loadReport();
     });
@@ -2818,19 +3261,47 @@
     {
       var s = settings;
       container.innerHTML =
-        '<form id="settings-form" class="card form-grid">' +
+        '<form id="settings-form" class="settings-form">' +
+        '<section class="card settings-box"><h3>' +
+        escapeHtml(t('settingsFollowUpTitle')) + '</h3>' +
+        '<div class="form-grid">' +
         '<label>' + escapeHtml(t('followUpDaysLabel')) +
-        '<input name="followUpDays" type="number" min="1" max="365" required value="' +
-        escapeHtml(s.followUpDays) + '">' +
-        '<span class="field-hint">' + escapeHtml(t('followUpDaysHint')) + '</span></label>' +
-        '<label>' + escapeHtml(t('invitationExpiryDaysLabel')) +
-        '<input name="invitationExpiryDays" type="number" min="1" max="30" required value="' +
-        escapeHtml(s.invitationExpiryDays) + '">' +
-        '<span class="field-hint">' + escapeHtml(t('invitationExpiryDaysHint')) +
+        '<input name="followUpDays" type="number" min="1" max="365" ' +
+        'required value="' + escapeHtml(s.followUpDays) + '">' +
+        '<span class="field-hint">' + escapeHtml(t('followUpDaysHint')) +
         '</span></label>' +
+        '<label>' + escapeHtml(t('invitationExpiryDaysLabel')) +
+        '<input name="invitationExpiryDays" type="number" min="1" ' +
+        'max="30" required value="' +
+        escapeHtml(s.invitationExpiryDays) + '">' +
+        '<span class="field-hint">' +
+        escapeHtml(t('invitationExpiryDaysHint')) + '</span></label>' +
+        '</div></section>' +
+        '<section class="card settings-appearance-box"><h3>' +
+        escapeHtml(t('settingsAppearanceTitle')) + '</h3>' +
+        '<div class="settings-row"><span>' + escapeHtml(t('language')) +
+        '</span><select class="lang-switcher" aria-label="Language / اللغة">' +
+        '<option value="ar">العربية</option>' +
+        '<option value="en">English</option></select></div>' +
+        '<div class="settings-row"><span>' + escapeHtml(t('darkMode')) +
+        '</span><button type="button" id="settings-theme-btn" ' +
+        'class="btn btn-small" aria-pressed="false"></button></div>' +
+        '</section>' +
         '<p id="settings-error" class="error-text" role="alert" hidden></p>' +
-        '<div><button type="submit" class="btn btn-primary">' +
-        escapeHtml(t('saveChanges')) + '</button></div></form>';
+        '<button type="submit" class="btn btn-primary full-btn">' +
+        escapeHtml(t('saveSettings')) + '</button>' +
+        '<section class="card settings-privacy-box"><p>' +
+        escapeHtml(t('settingsPrivacyNote')) + '</p></section></form>';
+      container.querySelectorAll('.lang-switcher').forEach(function (sel) {
+        sel.value = state.lang;
+        sel.addEventListener('change', function () {
+          onLanguageSwitcherChange(sel.value);
+        });
+      });
+      $('settings-theme-btn').addEventListener('click', function () {
+        applyTheme(state.theme === 'dark' ? 'light' : 'dark');
+      });
+      applyTheme(state.theme);
       $('settings-form').addEventListener('submit', async function (e) {
         e.preventDefault();
         var form = e.target;
@@ -2852,7 +3323,7 @@
   async function loadSettings() {
     var container = $('settings-content');
     if (state.me.role !== 'admin') {
-      container.innerHTML = '<p class="muted">' +
+      container.innerHTML = '<p class="results-count muted">' +
         escapeHtml(t('settingsAdminOnlyNote')) + '</p>';
       return;
     }
@@ -2882,7 +3353,11 @@
   // ---------- Activity ----------
   function renderActivity(activity) {
     $('activity-content').innerHTML =
-      '<div class="card">' + activityListHtml(activity) + '</div>';
+      '<section class="card activity-summary-box"><h3>' +
+      escapeHtml(t('activitySummaryTitle')) + '</h3><p>' +
+      escapeHtml(t('activitySummaryHint')) + '</p></section>' +
+      '<div class="card activity-list-box">' +
+      activityListHtml(activity) + '</div>';
   }
   async function loadActivity() {
     loadCachedBundle();
@@ -2913,6 +3388,7 @@
     $('modal-body').innerHTML = bodyHtml;
     $('modal-error').hidden = true;
     modalSubmitHandler = onSubmit;
+    ensureOverlayGuard();
     var dialog = $('modal');
     if (!dialog.open) dialog.showModal();
     var first = $('modal-body').querySelector('input, select, textarea');
@@ -3439,7 +3915,20 @@
 
   // ---------- Wiring ----------
   function init() {
+    state.initialRoute = validHistoryRoute(window.history.state);
+    if (state.initialRoute && state.initialRoute.view === 'signin') {
+      state.initialRoute = null;
+    }
+    if ('scrollRestoration' in window.history) {
+      window.history.scrollRestoration = 'manual';
+    }
+    window.addEventListener('popstate', onPopState);
     captureInviteToken();
+    if (state.inviteToken) {
+      state.initialRoute = null;
+      replaceHistoryRoute({ view: 'signin', studentId: null, depth: 0,
+        guard: false, scrollY: 0 });
+    }
     state.theme = storedTheme();
     applyLanguage(state.lang, { rerender: false });
     applyTheme(state.theme);
@@ -3534,16 +4023,6 @@
       return;
     }
 
-    function navigateTo(view) {
-      showView(view);
-      if (view === 'dashboard') loadDashboard();
-      if (view === 'students') loadStudents();
-      if (view === 'teachers') loadTeachers();
-      if (view === 'invitations') loadInvitations();
-      if (view === 'reports') renderReportsView();
-      if (view === 'settings') loadSettings();
-      if (view === 'activity') loadActivity();
-    }
     document.querySelectorAll('.nav-tab').forEach(function (tab) {
       tab.addEventListener('click', function () {
         navigateTo(tab.dataset.view);
@@ -3557,12 +4036,9 @@
     });
     $('signout-btn').addEventListener('click', signOut);
     $('add-student-btn').addEventListener('click', function () { openStudentForm(null); });
-    $('invite-teacher-btn').addEventListener('click', function () {
-      showView('invitations');
-      loadInvitations();
-    });
     $('back-to-students').addEventListener('click', function () {
-      showView('students'); loadStudents();
+      if (state.historyDepth > 0) window.history.back();
+      else navigateTo('students', { history: 'replace' });
     });
     $('global-error-dismiss').addEventListener('click', hideGlobalError);
     $('global-error-retry').addEventListener('click', function () {
@@ -3602,6 +4078,9 @@
       }
     });
 
+    $('modal').addEventListener('cancel', function () {
+      modalSubmitHandler = null;
+    });
     showSignIn();
   }
 
