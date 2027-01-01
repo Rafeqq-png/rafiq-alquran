@@ -118,6 +118,7 @@
     ['deleteSessionConfirm', 'نعم، احذف', 'Yes, delete'],
     ['sessionDeletedToast', 'تم حذف الجلسة · المجموع صار {count} آية', 'Session deleted · total is now {count} ayahs'],
     ['sessionEditedToast', 'تم تعديل الجلسة · المجموع صار {count} آية', 'Session updated · total is now {count} ayahs'],
+    ['sessionSaving', 'جارٍ حفظ الجلسة…', 'Saving session…'],
     ['memorizationSavedTotal', 'تم حفظ الجلسة · مجموع الحفظ صار {count} آية', 'Session saved · memorization total is now {count} ayahs'],
     ['khatmaSavedTotal', 'تم حفظ الجلسة · قرأ في الختمة {count} آية', 'Session saved · {count} ayahs read in this khatma'],
     ['ratingLabel', 'تقييم الجلسة (اختياري)', 'Session rating (optional)'],

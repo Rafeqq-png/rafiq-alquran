@@ -15,7 +15,11 @@
  * students, teachers, all profiles, activity) is cached on the device
  * (js/data-cache.js, teacher-scoped) so navigation renders instantly;
  * a background version check picks up other teachers' writes, and the
- * cache is wiped on sign-out. The service worker itself still never
+ * cache is wiped on sign-out. On reopen with a stored session the
+ * cached bundle paints immediately (before the session exchange) and
+ * verification/update runs in the background; a definitive auth
+ * rejection wipes session + cache and returns to sign-in. The server
+ * still authorizes every request. The service worker itself still never
  * caches API traffic or student data.
  * All user-visible strings come from js/i18n.js; server errors are
  * translated by their stable error code.
@@ -76,6 +80,8 @@
     bundleCheckedAt: 0,  // last successful version check
     bundleDirty: false,  // a local mutation happened since the bundle
     bundleGeneration: 0, // bumped per local mutation (sync race guard)
+    sessionVerified: false, // server confirmed identity this page load
+    resumeVerifyPromise: null, // background exchange after instant reopen
     syncTimer: null,
     syncListenersBound: false
   };
@@ -381,21 +387,271 @@
     state.teachers = data.teachers || [];
     // Persist BEFORE expanding (storage gets the lean ID form; the
     // in-memory entry is expanded below and re-expands idempotently).
-    dataCache.set(cacheScope(), bundleKey(), data);
+    // Cached-preview loads pass persist:false so merely reopening the
+    // app never refreshes the entry timestamp / 12h expiry unverified.
+    if (opts.persist !== false) dataCache.set(cacheScope(), bundleKey(), data);
     expandBundle(data);
     updateTeacherOptions();
     if (opts.rerender) rerenderBundleView();
     return true;
   }
+
+  // ---------- Optimistic session save + in-place bundle patch ----------
+  // Adding memorization/recitation used to cost TWO Apps Script
+  // executions: the mutation, then a full appBootstrap refetch because
+  // the bundle was marked dirty. Now the form closes instantly with an
+  // optimistic session patched into the bundle (totals recomputed by the
+  // same range-union rule the server uses), the mutation runs in the
+  // background, and its response (session + totals + activity + new data
+  // version) replaces the optimistic entry — no bundle refetch at all.
+  // On failure the pre-save bundle snapshot is restored and the form
+  // reopens with the entered values, so nothing is silently lost.
+  var PATCHABLE_ACTIONS = {
+    addMemorizationSession: 1, createKhatma: 1, updateKhatma: 1
+  };
+  function sessionIntervals(session, kind) {
+    var surah = Number(session.surahNumber);
+    var from = Number(session.fromAyah), to = Number(session.toAyah);
+    var info = Q.getSurah(surah);
+    if (info && from >= 1 && to <= info.ayahCount && from <= to) {
+      return [[surah, from, to]];
+    }
+    if (kind === 'memorization') {
+      return (session.memorizedSurahNumbers || []).map(function (n) {
+        return [n, 1, Q.getSurah(n).ayahCount];
+      });
+    }
+    var ayah = Number(session.ayah), ranges = [];
+    if (info && ayah >= 1 && ayah <= info.ayahCount) {
+      for (var n = 1; n < surah; n++) ranges.push([n, 1, Q.getSurah(n).ayahCount]);
+      ranges.push([surah, 1, ayah]);
+    }
+    return ranges;
+  }
+  function unionTotals(sessions, kind) {
+    var bySurah = {};
+    (sessions || []).forEach(function (session) {
+      sessionIntervals(session, kind).forEach(function (r) {
+        (bySurah[r[0]] = bySurah[r[0]] || []).push([r[1], r[2]]);
+      });
+    });
+    var ayahs = 0, fullSurahs = [];
+    Object.keys(bySurah).forEach(function (key) {
+      var merged = [];
+      bySurah[key].sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; })
+        .forEach(function (iv) {
+          var last = merged[merged.length - 1];
+          if (last && iv[0] <= last[1] + 1) {
+            if (iv[1] > last[1]) last[1] = iv[1];
+          } else merged.push([iv[0], iv[1]]);
+        });
+      merged.forEach(function (iv) { ayahs += iv[1] - iv[0] + 1; });
+      if (merged.length === 1 && merged[0][0] === 1 &&
+          merged[0][1] === Q.getSurah(Number(key)).ayahCount) {
+        fullSurahs.push(Number(key));
+      }
+    });
+    fullSurahs.sort(function (a, b) { return a - b; });
+    return { ayahs: ayahs, fullSurahs: fullSurahs };
+  }
+  function persistBundle() {
+    if (!state.bundle || !cacheScope()) return;
+    // Store the lean form (IDs, no expanded student objects) like
+    // applyBundle does; expansion is idempotent on load.
+    var lean = JSON.parse(JSON.stringify(state.bundle, function (k, v) {
+      return k === 'student' || k === 'needsFollowUpStudents' ? undefined : v;
+    }));
+    lean.version = state.bundleVersion;
+    dataCache.set(cacheScope(), bundleKey(), lean);
+  }
+  // Patch one student's slice of the bundle after a session add (optimistic
+  // or server-confirmed). Returns false when there is no bundle/profile to
+  // patch, so callers can fall back to the dirty-refetch path.
+  function patchBundleSession(kind, studentId, session, opts) {
+    opts = opts || {};
+    var bundle = state.bundle;
+    var profile = bundle && bundle.profiles && bundle.profiles[studentId];
+    var student = bundle && (bundle.students || []).filter(function (st) {
+      return st.studentId === studentId;
+    })[0];
+    if (!profile || !student) return false;
+    var list = kind === 'memorization'
+      ? profile.memorizationSessions : profile.recitationSessions;
+    var existing = -1;
+    list.forEach(function (x, i) {
+      if (x.sessionId === session.sessionId ||
+          (opts.replaceId && x.sessionId === opts.replaceId)) existing = i;
+    });
+    if (existing >= 0) list[existing] = session; else list.unshift(session);
+    var a = profile.achievement = profile.achievement || {};
+    if (kind === 'memorization') {
+      var totals = opts.totals || {};
+      var union = unionTotals(list, kind);
+      var ayahs = totals.memorizedAyahs != null ? totals.memorizedAyahs : union.ayahs;
+      a.memorizedAyahs = ayahs;
+      a.memorizedSurahNumbers = totals.memorizedSurahNumbers || union.fullSurahs;
+      a.memorizedSurahCount = a.memorizedSurahNumbers.length;
+      a.memorizedPercent = Math.round((ayahs / Q.TOTAL_AYAHS) * 10000) / 100;
+      a.memorizedAjzaApprox = Math.round((ayahs / (Q.TOTAL_AYAHS / 30)) * 10) / 10;
+      a.memorizationSessions = list.length;
+      a.lastMemorizationPosition = {
+        surahNumber: session.lastSurahNumber, ayah: session.lastAyah,
+        sessionDate: session.sessionDate, teacherName: session.teacherName
+      };
+      student.latestMemorization = session;
+      student.memorizationTotals = {
+        memorizedAyahs: ayahs, memorizedPercent: a.memorizedPercent,
+        memorizedSurahCount: a.memorizedSurahCount
+      };
+      student.recentMemorizationSessions =
+        list.slice(0, 2);
+    } else {
+      a.recitationSessions = list.length;
+      if (opts.khatma) {
+        var ki = -1;
+        (profile.recitation || []).forEach(function (k, i) {
+          if (k.khatmaId === opts.khatma.khatmaId ||
+              (opts.replaceKhatmaId && k.khatmaId === opts.replaceKhatmaId)) ki = i;
+        });
+        if (ki >= 0) profile.recitation[ki] = opts.khatma;
+        else profile.recitation.unshift(opts.khatma);
+        a.totalKhatmas = profile.recitation.length;
+        a.completedKhatmas = profile.recitation.filter(function (k) {
+          return k.status === 'completed';
+        }).length;
+        student.activeKhatma = opts.khatma.status === 'active'
+          ? opts.khatma : null;
+        a.lastRecitationPosition = {
+          khatmaNumber: opts.khatma.khatmaNumber,
+          surahNumber: opts.khatma.currentSurahNumber || 0,
+          ayah: opts.khatma.currentAyah || 0,
+          fromAyah: session.fromAyah, toAyah: session.toAyah,
+          juz: opts.khatma.currentJuz || 0,
+          readAyahs: opts.totals ? opts.totals.readAyahs : 0,
+          progressPercent: opts.totals ? opts.totals.progressPercent : 0,
+          lastUpdateDate: session.sessionDate,
+          teacherName: session.teacherName
+        };
+      }
+      student.latestRecitation = session;
+      student.recentRecitationSessions = list.filter(function (r) {
+        return !opts.khatma || r.khatmaId === opts.khatma.khatmaId;
+      }).slice(0, 2);
+    }
+    a.totalSessions = (a.memorizationSessions || 0) +
+      (a.recitationSessions || 0);
+    // Per-teacher bucket for the acting teacher.
+    var bucket = (profile.perTeacher || []).filter(function (b) {
+      return b.teacherId === session.teacherId;
+    })[0];
+    if (!bucket) {
+      bucket = { teacherId: session.teacherId,
+        teacherName: session.teacherName, memorizationSessions: 0,
+        recitationSessions: 0, totalSessions: 0, lastSessionDate: '',
+        latestMemorization: null, latestRecitation: null,
+        memorizedAyahs: 0, memorizedSurahCount: 0, recitationAyahs: 0 };
+      profile.perTeacher = profile.perTeacher || [];
+      profile.perTeacher.push(bucket);
+    }
+    if (!opts.replaceId && existing < 0) {
+      if (kind === 'memorization') bucket.memorizationSessions++;
+      else bucket.recitationSessions++;
+      bucket.totalSessions++;
+      student.sessionCount = (student.sessionCount || 0) + 1;
+      var teacherRow = (bundle.teachers || []).filter(function (x) {
+        return x.teacherId === state.me.teacherId;
+      })[0];
+      if (teacherRow && session.teacherId === state.me.teacherId) {
+        if (kind === 'memorization') teacherRow.memorizationSessions++;
+        else teacherRow.recitationSessions++;
+        teacherRow.sessionCount = (teacherRow.sessionCount || 0) + 1;
+        if (!(teacherRow.studentsFollowed || []).some(function (x) {
+          return x.studentId === studentId;
+        })) {
+          teacherRow.studentsFollowed = teacherRow.studentsFollowed || [];
+          teacherRow.studentsFollowed.push(
+            { studentId: studentId, fullName: student.fullName });
+          teacherRow.studentsFollowedCount =
+            teacherRow.studentsFollowed.length;
+        }
+      }
+    }
+    bucket.lastSessionDate = session.sessionDate;
+    var own = list.filter(function (x) {
+      return x.teacherId === session.teacherId;
+    });
+    if (kind === 'memorization') {
+      var ownUnion = unionTotals(own, kind);
+      bucket.memorizedAyahs = ownUnion.ayahs;
+      bucket.memorizedSurahCount = ownUnion.fullSurahs.length;
+      bucket.latestMemorization = {
+        amountText: session.amountText,
+        lastSurahNumber: session.lastSurahNumber, lastAyah: session.lastAyah,
+        sessionDate: session.sessionDate, surahNumber: session.surahNumber,
+        fromAyah: session.fromAyah, toAyah: session.toAyah
+      };
+    } else {
+      bucket.recitationAyahs = unionTotals(own, kind).ayahs;
+      bucket.latestRecitation = {
+        surahNumber: session.surahNumber, ayah: session.ayah,
+        fromAyah: session.fromAyah, toAyah: session.toAyah,
+        juz: session.juz, progressPercent: session.progressPercent,
+        sessionDate: session.sessionDate
+      };
+    }
+    if ((student.followingTeacherIds || []).indexOf(session.teacherId) === -1) {
+      student.followingTeacherIds = student.followingTeacherIds || [];
+      student.followingTeacherIds.push(session.teacherId);
+      student.followingTeacherNames = student.followingTeacherNames || [];
+      if (session.teacherName) {
+        student.followingTeacherNames.push(session.teacherName);
+      }
+    }
+    // Just followed up: clear needs-follow-up everywhere it is shown.
+    var wasStale = student.needsFollowUp;
+    student.needsFollowUp = false;
+    student.lastActivityAt = new Date().toISOString();
+    if (bundle.dashboard) {
+      var ids = bundle.dashboard.needsFollowUpStudentIds || [];
+      var at = ids.indexOf(studentId);
+      if (at >= 0) ids.splice(at, 1);
+      if (wasStale && bundle.dashboard.stats) {
+        bundle.dashboard.stats.needsFollowUp = Math.max(0,
+          (bundle.dashboard.stats.needsFollowUp || 1) - 1);
+      }
+      if (opts.activity) {
+        bundle.dashboard.recentActivity =
+          [opts.activity].concat(bundle.dashboard.recentActivity || [])
+            .slice(0, 10);
+      }
+    }
+    if (opts.activity) {
+      bundle.activity = [opts.activity].concat(bundle.activity || [])
+        .slice(0, 100);
+      profile.activity = [opts.activity].concat(profile.activity || [])
+        .slice(0, 100);
+    }
+    expandBundle(bundle);
+    return true;
+  }
+  // A cached bundle usable for instant paint: scoped to this teacher,
+  // carries its teacher + dashboard, and is within the cache max age
+  // (dataCache.get drops expired entries).
+  function cachedBundleEntry(teacherId) {
+    if (!teacherId) return null;
+    var entry = dataCache.get(String(teacherId), bundleKey());
+    if (!entry || !entry.data || entry.data.unchanged) return null;
+    if (!entry.data.teacher || !entry.data.dashboard) return null;
+    if (String(entry.data.teacher.teacherId) !== String(teacherId)) return null;
+    return entry;
+  }
   function loadCachedBundle() {
     if (state.bundle) return true;
     if (!cacheScope()) return false;
-    var entry = dataCache.get(cacheScope(), bundleKey());
-    if (!entry || !entry.data || entry.data.unchanged) return false;
-    if (entry.data.teacher &&
-        entry.data.teacher.teacherId !== state.me.teacherId) return false;
+    var entry = cachedBundleEntry(cacheScope());
+    if (!entry) return false;
     var freshMe = state.me; // cached teacher may lag a role/language change
-    applyBundle(entry.data, {});
+    applyBundle(entry.data, { persist: false });
     state.me = freshMe;
     state.bundleAt = entry.at; // real age, so the force-refresh clock is honest
     state.bundleCheckedAt = 0; // not yet verified against the server
@@ -434,6 +690,10 @@
         if (generation !== state.bundleGeneration) {
           return syncBundle({ force: true, rerender: opts.rerender });
         }
+        // The server authorized this session for the bundle read, so a
+        // cached-preview reopen is verified even if the exchange itself
+        // failed transiently earlier.
+        state.sessionVerified = true;
         return applyBundle(data, { rerender: !!opts.rerender });
       }, function (err) {
         if (bundleSyncPromise === promise) bundleSyncPromise = null;
@@ -443,7 +703,10 @@
     return promise;
   }
   function maybeSyncBundle() {
-    if (state.me && document.visibilityState !== 'hidden') {
+    // While the reopen exchange is in flight it already carries the
+    // bundle; a parallel sync would race its token rotation.
+    if (state.me && !state.resumeVerifyPromise &&
+        document.visibilityState !== 'hidden') {
       syncBundle({ rerender: true }).catch(function () {
         /* stale bundle stays on screen; next check retries */
       });
@@ -558,8 +821,47 @@
     createRememberSession: 1, authDiagnostic: 1,
     bootstrapAdmin: 1, acceptInvitation: 1
   };
+  // Rejections that will never succeed on retry with this identity.
+  function isDefinitiveAuthCode(code) {
+    return code === 'UNAUTHENTICATED' || code === 'TOKEN_EXPIRED' ||
+      code === 'ACCOUNT_DISABLED' || code === 'NOT_INVITED' ||
+      code === 'IDENTITY_MISMATCH';
+  }
+  // Definitive rejection while the app is on screen (incl. an instant
+  // cached-preview reopen): forget session + remembered login and wipe
+  // every cached bundle, then back to sign-in. Transient errors never
+  // come through here, so a network blip keeps the cached screen.
+  function clearAuthAndShowSignIn(message) {
+    storeSessionToken(null);
+    forgetRememberedLogin();
+    rememberTeacherId(null);
+    dataCache.clear();
+    clearBundleState();
+    stopBackgroundSync();
+    state.sessionVerified = false;
+    state.idToken = null;
+    state.me = null;
+    state.currentProfile = null;
+    var dialog = $('modal');
+    if (dialog && dialog.open) dialog.close();
+    setDrawer(false);
+    showSignIn(message);
+  }
   async function api(action, payload, opts) {
     opts = opts || {};
+    // Instant reopen paints from cache while the session exchange runs
+    // in the background. Any other call waits for that verification
+    // first: it must not race the token rotation (the old token is
+    // revoked by the exchange), and a write must never go out under an
+    // identity the server is about to reject. Navigation/read renders
+    // are local and never wait.
+    if (state.resumeVerifyPromise &&
+        action !== 'exchangeRememberSession' &&
+        action !== 'revokeRememberSession') {
+      var wasMe = state.me;
+      try { await state.resumeVerifyPromise; } catch (e) { /* handled there */ }
+      if (wasMe && !state.me) throw ApiError('UNAUTHENTICATED');
+    }
     if (!navigator.onLine) throw ApiError('OFFLINE');
     if (!opts.background) setLoading(true);
     // With a remember-session, don't send the ID token: the server would
@@ -580,10 +882,6 @@
       if (!data || typeof data.ok !== 'boolean') throw ApiError('BAD_RESPONSE');
       if (!data.ok) {
         var code = (data.error && data.error.code) || 'SERVER_ERROR';
-        if (code === 'ACCOUNT_DISABLED' || code === 'NOT_INVITED' ||
-            code === 'IDENTITY_MISMATCH') {
-          dataCache.clear(); clearBundleState(); stopBackgroundSync();
-        }
         if ((code === 'UNAUTHENTICATED' || code === 'TOKEN_EXPIRED') &&
             !opts.retried && action !== 'createRememberSession') {
           // Session rejected but a fresh ID token is in memory: retry with it.
@@ -598,7 +896,18 @@
               { background: opts.background, retried: true });
           }
         }
-        if (code === 'UNAUTHENTICATED' || code === 'TOKEN_EXPIRED') handleSessionExpired();
+        if (isDefinitiveAuthCode(code)) {
+          if (state.me) {
+            // App (or cached preview) is on screen under an identity
+            // the server just rejected: wipe session + cache, sign-in.
+            clearAuthAndShowSignIn(errorMessageForCode(code));
+          } else {
+            dataCache.clear(); clearBundleState(); stopBackgroundSync();
+            if (code === 'UNAUTHENTICATED' || code === 'TOKEN_EXPIRED') {
+              handleSessionExpired();
+            }
+          }
+        }
         throw ApiError(code);
       }
       // Any successful write changes the bundle: drop the persisted copy
@@ -606,9 +915,18 @@
       // the background sync) refetches it in ONE bootstrap call instead
       // of rendering stale totals.
       if (dataCache.invalidates(action)) {
-        dataCache.clear(); // all teacher scopes
-        state.bundleDirty = true;
         state.bundleGeneration++;
+        if (PATCHABLE_ACTIONS[action] && state.bundle && data.data &&
+            data.data.version) {
+          // Session save: caller patches the bundle from the response
+          // (session/totals/activity) and adopts the new data version,
+          // so no full bundle refetch follows the save.
+          state.bundleVersion = data.data.version;
+          state.bundleCheckedAt = Date.now();
+        } else {
+          dataCache.clear(); // all teacher scopes
+          state.bundleDirty = true;
+        }
       }
       return data.data;
     } catch (err) {
@@ -691,6 +1009,80 @@
       else window.localStorage.removeItem(SESSION_STORAGE_KEY);
     } catch (e) { /* ignore */ }
   }
+  // Instant reopen: with a stored session + that teacher's cached
+  // bundle, paint the dashboard from cache BEFORE any network call, so
+  // reopening/refreshing never waits on Apps Script. The session
+  // exchange (verify + rotate + fresh bundle if changed) then runs in
+  // the background; api() gates other calls behind it, and a definitive
+  // rejection wipes session + cache back to sign-in. Clean arrival
+  // only: invitation links always choose the account explicitly.
+  function tryInstantReopen() {
+    var token = storedSessionToken();
+    if (!token || state.inviteToken) return false;
+    var entry = cachedBundleEntry(lastTeacherId());
+    if (!entry) return false;
+    state.sessionToken = token;
+    state.me = entry.data.teacher; // cached identity until verified
+    enterApp(entry.data, { cachedPreview: true, bundleAt: entry.at });
+    state.resumeVerifyPromise =
+      verifyResumedSession(token, entry.data.version || null);
+    return true;
+  }
+  async function verifyResumedSession(token, known) {
+    try {
+      var res = await api('exchangeRememberSession',
+        { includeBootstrap: true, knownVersion: known },
+        { background: true });
+      // Signed out while verifying: the rotated token is discarded
+      // (never stored), so nothing valid survives the sign-out.
+      if (state.sessionToken !== token) return false;
+      storeSessionToken(res.sessionToken); // rotated; old token revoked
+      state.sessionVerified = true;
+      if (!state.me || res.teacher.teacherId !== state.me.teacherId) {
+        // Session belongs to someone else than the cached bundle:
+        // never keep showing it. Verification already succeeded, so
+        // release the api() gate before enterApp may sync.
+        state.resumeVerifyPromise = null;
+        clearBundleState();
+        state.me = res.teacher;
+        await enterApp(res.bootstrap);
+        return true;
+      }
+      state.me = res.teacher;
+      rememberLogin(res.teacher.email);
+      rememberTeacherId(res.teacher.teacherId);
+      // Role/language may have changed since the bundle was cached.
+      var isAdmin = res.teacher.role === 'admin';
+      $('nav-invitations').hidden = !isAdmin;
+      $('nav-settings').hidden = !isAdmin;
+      $('invite-teacher-btn').hidden = !isAdmin;
+      updateCurrentUserLabel();
+      if (I18n.isSupported(res.teacher.preferredLanguage) &&
+          res.teacher.preferredLanguage !== state.lang) {
+        applyLanguage(res.teacher.preferredLanguage, { rerender: true });
+      }
+      if (res.bootstrap) {
+        // unchanged: confirms version; fresh: rerender visible view.
+        applyBundle(res.bootstrap, { rerender: !res.bootstrap.unchanged });
+      }
+      startBackgroundSync();
+      return true;
+    } catch (err) {
+      if (state.sessionToken !== token) return false;
+      if (isDefinitiveAuthCode(err.code)) {
+        // api() already tore down to sign-in; this is belt-and-braces.
+        clearAuthAndShowSignIn(err.message);
+      } else {
+        // Transient (offline/network/server): keep the cached screen.
+        // Background sync retries verification with the same session;
+        // a later definitive rejection there still clears everything.
+        startBackgroundSync();
+      }
+      return false;
+    } finally {
+      if (state.resumeVerifyPromise) state.resumeVerifyPromise = null;
+    }
+  }
   async function tryResumeSession() {
     var token = storedSessionToken();
     if (!token || state.inviteToken) return false;
@@ -700,13 +1092,8 @@
       // the last teacher's cached bundle; if the server says unchanged
       // and that cache is really this teacher's, no data is re-sent.
       var known = null;
-      var lastId = lastTeacherId();
-      if (lastId) {
-        var entry = dataCache.get(lastId, bundleKey());
-        if (entry && entry.data && entry.data.version) {
-          known = entry.data.version;
-        }
-      }
+      var entry = cachedBundleEntry(lastTeacherId());
+      if (entry && entry.data.version) known = entry.data.version;
       var res = await api('exchangeRememberSession',
         { includeBootstrap: true, knownVersion: known });
       storeSessionToken(res.sessionToken); // rotated; old token revoked
@@ -716,6 +1103,7 @@
     } catch (err) {
       if (err.code === 'UNAUTHENTICATED' || err.code === 'ACCOUNT_DISABLED') {
         storeSessionToken(null); forgetRememberedLogin();
+        rememberTeacherId(null); dataCache.clear();
       }
       state.sessionToken = storedSessionToken();
       return false;
@@ -724,6 +1112,23 @@
 
   async function showSignIn(message, keepMessage) {
     state.lastSignInMessage = keepMessage ? message : message;
+    // Instant reopen first, BEFORE painting sign-in: stored session +
+    // cached bundle render the dashboard immediately and verification
+    // runs in the background (see tryInstantReopen). Clean arrival
+    // only — never with an invitation, never after an error/sign-out
+    // message, at most once per page load.
+    if (!message && !state.inviteToken && !state.autoSignInAttempted) {
+      state.autoSignInAttempted = true;
+      if (tryInstantReopen()) return;
+      // No usable cache: paint sign-in, then the awaited resume below.
+      paintSignIn(message);
+      if (await tryResumeSession()) return;
+      return finishShowSignIn(message);
+    }
+    paintSignIn(message);
+    return finishShowSignIn(message);
+  }
+  function paintSignIn(message) {
     $('app').hidden = true;
     $('setup-screen').hidden = true;
     $('signin-screen').hidden = false;
@@ -733,15 +1138,14 @@
     else errorEl.hidden = true;
     var statusEl = $('auto-signin-status');
     if (statusEl) statusEl.hidden = true;
-    // Auto sign-in only on a clean arrival (refresh/reopen): never with an
-    // invitation (the invited account must be chosen explicitly, it may
-    // differ from the remembered one), never after an error/sign-out
-    // message, and at most once per page load so a rejected credential
-    // cannot loop. The Google button below is always the fallback.
-    if (!message && !state.inviteToken && !state.autoSignInAttempted) {
-      state.autoSignInAttempted = true;
-      if (await tryResumeSession()) return;
-    }
+  }
+  // Google button + One Tap fallback. Auto sign-in only on a clean
+  // arrival: never with an invitation (the invited account must be
+  // chosen explicitly), never after an error/sign-out message. The
+  // Google button is always usable.
+  async function finishShowSignIn(message) {
+    var errorEl = $('signin-error');
+    var statusEl = $('auto-signin-status');
     var hint = rememberedEmail();
     var diagToggle = $('diagnostic-mode');
     var bootstrapCodeEl = $('bootstrap-code');
@@ -892,6 +1296,7 @@
   function handleSessionExpired() {
     state.idToken = null;
     state.me = null;
+    state.sessionVerified = false;
     clearBundleState();
     stopBackgroundSync();
   }
@@ -910,6 +1315,7 @@
     dataCache.clear(); // student data must not outlive the session
     clearBundleState();
     stopBackgroundSync();
+    state.sessionVerified = false;
     if (window.google && window.google.accounts) {
       window.google.accounts.id.disableAutoSelect();
     }
@@ -919,7 +1325,11 @@
     showSignIn(t('signedOut'));
   }
 
-  async function enterApp(preloadedBundle) {
+  async function enterApp(preloadedBundle, opts) {
+    opts = opts || {};
+    // cachedPreview = instant reopen paint before server verification;
+    // every other entry follows a verified sign-in/exchange.
+    state.sessionVerified = !opts.cachedPreview;
     // Successful sign-in (normal, invitation, or bootstrap): remember
     // only the email hint so refresh/reopen auto-signs-in via One Tap.
     if (state.me) rememberLogin(state.me.email);
@@ -945,7 +1355,11 @@
     // otherwise ONE bootstrap call fills every screen at once.
     var haveBundle = false;
     if (preloadedBundle && !preloadedBundle.unchanged) {
-      applyBundle(preloadedBundle, {});
+      applyBundle(preloadedBundle, { persist: !opts.cachedPreview });
+      if (opts.cachedPreview) {
+        state.bundleAt = opts.bundleAt || state.bundleAt;
+        state.bundleCheckedAt = 0; // exchange verifies in background
+      }
       haveBundle = !!state.bundle;
     } else {
       haveBundle = loadCachedBundle();
@@ -960,7 +1374,11 @@
     }
     if (haveBundle && state.bundle && !state.bundleDirty) {
       renderDashboard(state.bundle.dashboard);
-      syncBundle({ rerender: true }).catch(function () {});
+      // Cached preview: the background exchange carries the fresh
+      // bundle, so no parallel sync (it would race token rotation).
+      if (!opts.cachedPreview) {
+        syncBundle({ rerender: true }).catch(function () {});
+      }
     } else {
       if (!state.bundle) {
         $('dashboard-content').innerHTML = '<p class="empty-state">' +
@@ -973,7 +1391,9 @@
         showGlobalError(err.message, function () { enterApp(); });
       }
     }
-    startBackgroundSync();
+    // Cached preview starts background sync only after verification
+    // (verifyResumedSession), never before it.
+    if (!opts.cachedPreview) startBackgroundSync();
     // Issue the remember-session in the background: the dashboard is
     // already painted, and sign-in must not wait on a second execution.
     if (state.idToken && !state.sessionToken) {
@@ -2414,7 +2834,7 @@
       });
   }
 
-  function openMemorizationForm(student, sessionsOverride) {
+  function openMemorizationForm(student, sessionsOverride, prefill) {
     var sessions = sessionsOverride || (state.currentProfile &&
       state.currentProfile.memorizationSessions) || [];
     var latest = sessions[0];
@@ -2423,34 +2843,83 @@
     var suggestion = suggestionFor(sessions,
       latest && (latest.surahNumber || latest.lastSurahNumber),
       latest && (latest.toAyah || latest.lastAyah));
-    var start = suggestion || { surahNumber: 1, fromAyah: 1, toAyah: 7 };
+    var start = (prefill && prefill.range) || suggestion ||
+      { surahNumber: 1, fromAyah: 1, toAyah: 7 };
     openModal(t('memorizationFormTitle', { name: student.fullName }), t('saveUpdate'),
       '<div class="form-grid">' +
       rangeFieldsHtml(start.surahNumber, start.fromAyah, start.toAyah) +
       suggestionHintHtml(suggestion) +
       '<p class="muted">' + escapeHtml(t('memorizationRangeHint')) + '</p>' +
-      ratingFieldHtml('') +
+      ratingFieldHtml(prefill ? prefill.rating : '') +
       '<label>' + escapeHtml(t('teacherNotes')) +
-      '<textarea name="notes" maxlength="2000"></textarea></label>' +
+      '<textarea name="notes" maxlength="2000">' +
+      escapeHtml(prefill ? prefill.notes : '') + '</textarea></label>' +
       '<p class="muted">' + escapeHtml(t('appendOnlyNote')) + '</p></div>',
       async function (form) {
         var range = readRange(form);
-        // No date is sent: the server stamps today's date (Asia/Amman)
-        // and returns the updated total, shown in the success toast.
-        var data = await api('addMemorizationSession', {
-          studentId: student.studentId,
-          surahNumber: range.surahNumber,
-          fromAyah: range.fromAyah,
+        var rating = form.elements.rating.value || null;
+        var notes = form.elements.notes.value.trim();
+        // Optimistic: close + patch bundle + render instantly; the save
+        // runs in the background and its response replaces the temp entry.
+        var snapshot = state.bundle
+          ? JSON.stringify(state.bundle) : null;
+        var tempId = 'temp-' + Date.now();
+        var optimistic = {
+          sessionId: tempId, studentId: student.studentId,
+          teacherId: state.me.teacherId, teacherName: state.me.fullName,
+          sessionDate: todayIso(), memorizedSurahNumbers: [],
+          surahNumber: range.surahNumber, fromAyah: range.fromAyah,
           toAyah: range.toAyah,
-          rating: form.elements.rating.value || null,
-          notes: form.elements.notes.value.trim()
-        });
-        toast(data.totals
-          ? t('memorizationSavedTotal',
-              { count: fmtNum(data.totals.memorizedAyahs) })
-          : t('memorizationSaved'));
+          amountText: range.surahNumber + ':' + range.fromAyah + '-' +
+            range.toAyah,
+          lastSurahNumber: range.surahNumber, lastAyah: range.toAyah,
+          notes: notes, rating: rating || '',
+          createdAt: new Date().toISOString(), updatedAt: ''
+        };
+        var patched = patchBundleSession('memorization',
+          student.studentId, optimistic, {});
         closeModal();
         openStudentProfile(student.studentId);
+        toast(t('sessionSaving'));
+        try {
+          // No date is sent: the server stamps today (Asia/Amman).
+          var data = await api('addMemorizationSession', {
+            studentId: student.studentId,
+            surahNumber: range.surahNumber,
+            fromAyah: range.fromAyah,
+            toAyah: range.toAyah,
+            rating: rating, notes: notes
+          }, { background: true });
+          if (patched && data.session) {
+            patchBundleSession('memorization', student.studentId,
+              data.session, { replaceId: tempId, totals: data.totals,
+                activity: data.activity });
+            persistBundle();
+            if (state.currentView === 'student-profile' &&
+                state.currentStudentId === student.studentId) {
+              state.currentProfile =
+                state.bundle.profiles[student.studentId];
+              renderProfile(state.currentProfile);
+            }
+          }
+          toast(data.totals
+            ? t('memorizationSavedTotal',
+                { count: fmtNum(data.totals.memorizedAyahs) })
+            : t('memorizationSaved'));
+        } catch (err) {
+          // Definitive auth rejection already wiped session + cache
+          // back to sign-in: never resurrect the snapshot or form.
+          if (isDefinitiveAuthCode(err.code)) return;
+          if (snapshot) {
+            state.bundle = JSON.parse(snapshot);
+            expandBundle(state.bundle);
+            persistBundle();
+          }
+          toast(err.message);
+          openStudentProfile(student.studentId);
+          openMemorizationForm(student, null,
+            { range: range, rating: rating, notes: notes });
+        }
       });
     bindRangeHint($('modal-form'));
     bindRating($('modal-form'));
@@ -2531,7 +3000,7 @@
       });
   }
 
-  function openKhatmaForm(student, khatma, sessionsOverride) {
+  function openKhatmaForm(student, khatma, sessionsOverride, prefill) {
     var isUpdate = !!khatma;
     var sessions = sessionsOverride || ((state.currentProfile &&
       state.currentProfile.recitationSessions) || []).filter(function (r) {
@@ -2544,7 +3013,8 @@
     var suggestion = isUpdate
       ? suggestionFor(sessions, khatma.currentSurahNumber, khatma.currentAyah)
       : null;
-    var start = suggestion || { surahNumber: 1, fromAyah: 1, toAyah: 7 };
+    var start = (prefill && prefill.range) || suggestion ||
+      { surahNumber: 1, fromAyah: 1, toAyah: 7 };
     openModal(
       isUpdate
         ? t('khatmaFormTitleUpdate', { number: fmtNum(khatma.khatmaNumber) })
@@ -2554,9 +3024,10 @@
       rangeFieldsHtml(start.surahNumber, start.fromAyah, start.toAyah) +
       suggestionHintHtml(suggestion) +
       '<p class="muted">' + escapeHtml(t('recitationRangeHint')) + '</p>' +
-      ratingFieldHtml('') +
+      ratingFieldHtml(prefill ? prefill.rating : '') +
       '<label>' + escapeHtml(t('teacherNotes')) +
-      '<textarea name="notes" maxlength="2000"></textarea></label>' +
+      '<textarea name="notes" maxlength="2000">' +
+      escapeHtml(prefill ? prefill.notes : '') + '</textarea></label>' +
       (isUpdate ? '' : '<label class="checkbox-label">' +
         '<input type="checkbox" name="recordFirstSession" checked> ' +
         '<span>' + escapeHtml(t('recordFirstSession')) + '</span></label>') +
@@ -2564,39 +3035,111 @@
       async function (form) {
         var range = readRange(form);
         var notes = form.elements.notes.value.trim();
-        if (isUpdate) {
-          // No date is sent: the server stamps today (Asia/Amman) and
-          // updates the khatma total from the range union.
-          var updated = await api('updateKhatma', {
-            khatmaId: khatma.khatmaId,
-            expectedVersion: khatma.version,
-            surahNumber: range.surahNumber,
-            fromAyah: range.fromAyah,
-            toAyah: range.toAyah,
-            rating: form.elements.rating.value || null,
-            notes: notes
-          });
-          toast(updated.totals
-            ? t('khatmaSavedTotal',
-                { count: fmtNum(updated.totals.readAyahs) })
-            : t('khatmaSaved'));
-        } else {
-          var created = await api('createKhatma', {
-            studentId: student.studentId,
-            surahNumber: range.surahNumber,
-            fromAyah: range.fromAyah,
-            toAyah: range.toAyah,
-            rating: form.elements.rating.value || null,
-            notes: notes,
-            recordFirstSession: form.elements.recordFirstSession.checked
-          });
-          toast(created.totals && created.session
-            ? t('khatmaSavedTotal',
-                { count: fmtNum(created.totals.readAyahs) })
-            : t('khatmaStarted'));
-        }
+        var rating = form.elements.rating.value || null;
+        var recordFirst = isUpdate ||
+          form.elements.recordFirstSession.checked;
+        // Optimistic (see memorization form): instant close + bundle
+        // patch; background save; response replaces the temp entry;
+        // failure rolls back and reopens the form with the same values.
+        var snapshot = state.bundle ? JSON.stringify(state.bundle) : null;
+        var tempId = 'temp-' + Date.now();
+        var tempKhatmaId = isUpdate ? khatma.khatmaId : 'temp-k-' + Date.now();
+        var profile = state.bundle && state.bundle.profiles &&
+          state.bundle.profiles[student.studentId];
+        var khatmaSessions = profile
+          ? profile.recitationSessions.filter(function (r) {
+              return isUpdate && r.khatmaId === khatma.khatmaId;
+            }) : [];
+        var optimistic = {
+          sessionId: tempId, khatmaId: tempKhatmaId,
+          studentId: student.studentId, teacherId: state.me.teacherId,
+          teacherName: state.me.fullName, sessionDate: todayIso(),
+          surahNumber: range.surahNumber, ayah: range.toAyah,
+          fromAyah: range.fromAyah, toAyah: range.toAyah,
+          juz: Q.juzForPosition(range.surahNumber, range.toAyah),
+          progressPercent: 0, notes: notes, rating: rating || '',
+          createdAt: new Date().toISOString(), updatedAt: ''
+        };
+        var readAyahs = unionTotals(
+          khatmaSessions.concat([optimistic]), 'recitation').ayahs;
+        optimistic.progressPercent =
+          Math.round((readAyahs / Q.TOTAL_AYAHS) * 10000) / 100;
+        var optimisticKhatma = {
+          khatmaId: tempKhatmaId, studentId: student.studentId,
+          khatmaNumber: isUpdate ? khatma.khatmaNumber
+            : ((profile ? profile.recitation.length : 0) + 1),
+          status: readAyahs >= Q.TOTAL_AYAHS ? 'completed' : 'active',
+          currentSurahNumber: range.surahNumber,
+          currentAyah: range.toAyah, currentJuz: optimistic.juz,
+          readAyahs: readAyahs,
+          progressPercent: optimistic.progressPercent,
+          startDate: isUpdate ? khatma.startDate : todayIso(),
+          completedDate: '', lastUpdateDate: todayIso(),
+          lastUpdatedByTeacherId: state.me.teacherId,
+          lastUpdatedByTeacherName: state.me.fullName,
+          version: isUpdate ? khatma.version + 1 : 1,
+          createdAt: isUpdate ? khatma.createdAt
+            : new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        };
+        var patched = recordFirst && patchBundleSession('recitation',
+          student.studentId, optimistic,
+          { khatma: optimisticKhatma,
+            totals: { readAyahs: readAyahs,
+              progressPercent: optimistic.progressPercent } });
         closeModal();
         openStudentProfile(student.studentId);
+        toast(t('sessionSaving'));
+        try {
+          var data = isUpdate
+            ? await api('updateKhatma', {
+                khatmaId: khatma.khatmaId,
+                expectedVersion: khatma.version,
+                surahNumber: range.surahNumber,
+                fromAyah: range.fromAyah, toAyah: range.toAyah,
+                rating: rating, notes: notes
+              }, { background: true })
+            : await api('createKhatma', {
+                studentId: student.studentId,
+                surahNumber: range.surahNumber,
+                fromAyah: range.fromAyah, toAyah: range.toAyah,
+                rating: rating, notes: notes,
+                recordFirstSession: recordFirst
+              }, { background: true });
+          if (patched && data.session) {
+            patchBundleSession('recitation', student.studentId,
+              data.session, { replaceId: tempId,
+                replaceKhatmaId: tempKhatmaId, khatma: data.khatma,
+                totals: data.totals, activity: data.activity });
+            persistBundle();
+            if (state.currentView === 'student-profile' &&
+                state.currentStudentId === student.studentId) {
+              state.currentProfile =
+                state.bundle.profiles[student.studentId];
+              renderProfile(state.currentProfile);
+            }
+          } else if (!recordFirst) {
+            state.bundleDirty = true; // new empty khatma: refetch once
+          }
+          toast(data.totals && data.session
+            ? t('khatmaSavedTotal',
+                { count: fmtNum(data.totals.readAyahs) })
+            : (isUpdate ? t('khatmaSaved') : t('khatmaStarted')));
+          if (!recordFirst) openStudentProfile(student.studentId);
+        } catch (err) {
+          // Definitive auth rejection already wiped session + cache
+          // back to sign-in: never resurrect the snapshot or form.
+          if (isDefinitiveAuthCode(err.code)) return;
+          if (snapshot) {
+            state.bundle = JSON.parse(snapshot);
+            expandBundle(state.bundle);
+            persistBundle();
+          }
+          toast(err.message);
+          openStudentProfile(student.studentId);
+          openKhatmaForm(student, khatma, null,
+            { range: range, rating: rating, notes: notes });
+        }
       });
     bindRangeHint($('modal-form'));
     bindRating($('modal-form'));
