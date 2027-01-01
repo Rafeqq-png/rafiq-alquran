@@ -6,7 +6,8 @@
  * Apps Script backend verifies it and authorizes the teacher server-side on
  * every call. Remembered sign-in: after Google sign-in the server issues an
  * opaque 30-day session token stored in localStorage (sheet holds only its
- * SHA-256 hash; rotated on each refresh, revoked on sign-out). The Google
+ * SHA-256 hash; expiry slides on refresh, rotated at most daily with a
+ * short single-use grace for the old token, revoked on sign-out). Google
  * ID token itself is NEVER stored. One Tap auto-select is only a fallback.
  * An invitation token from the URL is kept in sessionStorage
  * only until accepted, stripped from the address bar immediately, and never
@@ -839,7 +840,13 @@
   // every cached bundle, then back to sign-in. Transient errors never
   // come through here, so a network blip keeps the cached screen.
   function clearAuthAndShowSignIn(message) {
-    storeSessionToken(null);
+    // Another tab/context may have stored a NEWER session token while
+    // this one was being rejected (rotation race): wiping storage here
+    // would log that tab out too. Only clear storage when it still
+    // holds the token this page was using.
+    var stored = storedSessionToken();
+    if (!stored || stored === state.sessionToken) storeSessionToken(null);
+    else state.sessionToken = null;
     forgetRememberedLogin();
     rememberTeacherId(null);
     dataCache.clear();
@@ -875,6 +882,7 @@
     // otherwise prefer it and pay pure-JS RSA verification on EVERY call.
     var sendIdToken = !!state.idToken &&
       (!state.sessionToken || ID_TOKEN_ONLY_ACTIONS[action] || opts.forceIdToken);
+    var sentSessionToken = state.sessionToken;
     try {
       var response = await fetch(config.API_URL, {
         method: 'POST',
@@ -891,6 +899,19 @@
         var code = (data.error && data.error.code) || 'SERVER_ERROR';
         if ((code === 'UNAUTHENTICATED' || code === 'TOKEN_EXPIRED') &&
             !opts.retried && action !== 'createRememberSession') {
+          // Rotation race: another tab/context stored a newer session
+          // token while this call used the superseded one. Adopt the
+          // stored token and retry once instead of tearing down (the
+          // teardown would wipe the newer token and log everyone out).
+          // Exchange itself is excluded: the server grace-exchanges a
+          // superseded token, and retrying it could ping-pong rotation.
+          var storedNow = storedSessionToken();
+          if (action !== 'exchangeRememberSession' && storedNow &&
+              storedNow !== sentSessionToken) {
+            state.sessionToken = storedNow;
+            return api(action, payload,
+              { background: opts.background, retried: true });
+          }
           // Session rejected but a fresh ID token is in memory: retry with it.
           if (!sendIdToken && state.idToken) {
             return api(action, payload,
@@ -1043,7 +1064,7 @@
       // Signed out while verifying: the rotated token is discarded
       // (never stored), so nothing valid survives the sign-out.
       if (state.sessionToken !== token) return false;
-      storeSessionToken(res.sessionToken); // rotated; old token revoked
+      storeSessionToken(res.sessionToken); // same token, or daily rotation
       state.sessionVerified = true;
       if (!state.me || res.teacher.teacherId !== state.me.teacherId) {
         // Session belongs to someone else than the cached bundle:
@@ -1103,13 +1124,16 @@
       if (entry && entry.data.version) known = entry.data.version;
       var res = await api('exchangeRememberSession',
         { includeBootstrap: true, knownVersion: known });
-      storeSessionToken(res.sessionToken); // rotated; old token revoked
+      storeSessionToken(res.sessionToken); // same token, or daily rotation
       state.me = res.teacher;
       await enterApp(res.bootstrap);
       return true;
     } catch (err) {
       if (err.code === 'UNAUTHENTICATED' || err.code === 'ACCOUNT_DISABLED') {
-        storeSessionToken(null); forgetRememberedLogin();
+        // Keep a newer token another tab stored (rotation race).
+        if (storedSessionToken() === token) storeSessionToken(null);
+        else state.sessionToken = null;
+        forgetRememberedLogin();
         rememberTeacherId(null); dataCache.clear();
       }
       state.sessionToken = storedSessionToken();
