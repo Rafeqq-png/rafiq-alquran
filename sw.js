@@ -5,7 +5,7 @@
  * on the device by this worker. (The app itself keeps a teacher-scoped
  * read cache in localStorage for instant render; see js/data-cache.js.)
  */
-const CACHE_NAME = 'rafiq-alquran-shell-v17';
+const CACHE_NAME = 'rafiq-alquran-shell-v21';
 const APP_SHELL = [
   './',
   './index.html',
