@@ -55,7 +55,7 @@
     <div class="setup-card auth-shell signin-shell">
       <div class="auth-logo"><img class="brand-icon" src="icons/icon-512.png" alt="" width="104" height="104"></div>
       <h1 id="signin-title" data-i18n="appName">رفيق القرآن</h1>
-      <p class="auth-tagline" data-i18n="signInTagline">متابعة حفظ الطلاب وتلاوتهم ببساطة</p>
+      <p class="auth-tagline" data-i18n="signInTagline">متابعة حفظ وتلاوة الطلاب</p>
       <div class="verse-card auth-verse-card">
         <div class="verse-label" data-i18n="verseLabel">آية من القرآن</div>
         <div class="verse-text" data-i18n="signInVerseText">﴿وَقُل رَّبِّ زِدْنِي عِلْمًا﴾</div>
@@ -66,19 +66,15 @@
         <p data-i18n="inviteWelcomeBody">سجّل الدخول بحساب Google الذي وصلته الدعوة لتفعيل حسابك.</p>
       </div>
       <div class="card signin-box">
-        <h2 data-i18n="signInBoxTitle">تسجيل الدخول للمعلمين</h2>
+        <h2 data-i18n="signInBoxTitle">دخول المعلمين</h2>
         <p class="lead" id="signin-lead" data-i18n="signInLead">سجّل الدخول بحساب Google للمتابعة</p>
         <div id="google-signin-button" class="signin-button"></div>
         <p id="auto-signin-status" class="muted" role="status" hidden></p>
         <p id="signin-error" class="error-text" role="alert" hidden></p>
         <p class="muted" data-i18n="signInNote">الدخول بالدعوة فقط من مشرف النظام.</p>
       </div>
-      <div class="remember-box">
-        <span class="remember-check" aria-hidden="true">✓</span>
-        <div><strong data-i18n="sessionRememberedBox">جلستك تبقى مسجلة على جهازك</strong>
-        <span data-i18n="sessionRememberedHint">وتقدر تسجل خروج بأي وقت من المزيد</span>
-        <small data-i18n="rememberSignInNote">سيتذكر هذا الجهاز حسابك لتسجيل الدخول تلقائياً عند التحديث أو إعادة الفتح، حتى تسجّل خروجك. يُحفظ رمز جلسة آمن لمدة 30 يوماً، ولا تُحفظ كلمة سر أو رمز Google.</small></div>
-      </div>
+      <p class="remember-note"><strong data-i18n="sessionRememberedBox">جلستك تبقى مسجلة على جهازك</strong>
+        <span data-i18n="rememberSignInNote">سيتذكر هذا الجهاز حسابك لتسجيل الدخول تلقائياً عند التحديث أو إعادة الفتح، حتى تسجّل خروجك. يُحفظ رمز جلسة آمن لمدة 30 يوماً، ولا تُحفظ كلمة سر أو رمز Google.</span></p>
       <div class="lang-row auth-lang-row">
         <label><span data-i18n="language">اللغة</span>
           <select class="lang-switcher" aria-label="Language / اللغة">
@@ -127,47 +123,49 @@
     <aside id="drawer" class="drawer" aria-hidden="true"
       data-i18n-aria="mainNavLabel" aria-label="التنقل الرئيسي">
       <div class="drawer-head">
-        <span id="drawer-avatar" class="drawer-avatar" aria-hidden="true">خ</span>
         <div>
           <strong id="drawer-user"></strong>
           <span id="drawer-role" class="muted"></span>
         </div>
+        <img id="drawer-avatar" class="drawer-brand-icon" src="icons/icon-192.png" alt="" width="40" height="40">
         <button id="drawer-close" type="button" class="btn btn-ghost btn-small"
           data-i18n-aria="close" aria-label="إغلاق">✕</button>
       </div>
-      <nav class="drawer-nav card-box">
+      <nav class="drawer-nav">
+        <button type="button" class="nav-tab" data-view="students">
+          <span data-i18n="navStudents">الطلاب</span>
+        </button>
+        <button type="button" class="nav-tab" data-view="dashboard">
+          <span data-i18n="navDashboard">لوحة المتابعة</span>
+        </button>
+        <button type="button" class="nav-tab" data-view="teachers">
+          <span data-i18n="navTeachers">المعلمون</span>
+        </button>
         <button type="button" class="nav-tab" data-view="invitations" id="nav-invitations" hidden>
-          <span class="drawer-icon tone-cream" aria-hidden="true">✉</span>
-          <span class="drawer-item-text"><strong data-i18n="navInvitations">الدعوات</strong><small data-i18n="moreInvitationsHint">دعوة معلمين جدد</small></span>
-          <span class="drawer-chevron" aria-hidden="true">‹</span>
+          <span data-i18n="navInvitations">الدعوات</span>
+        </button>
+        <button type="button" class="nav-tab" data-view="reports">
+          <span data-i18n="navReports">التقارير</span>
         </button>
         <button type="button" class="nav-tab" data-view="activity">
-          <span class="drawer-icon tone-green" aria-hidden="true">◷</span>
-          <span class="drawer-item-text"><strong data-i18n="navActivity">سجل النشاط</strong><small data-i18n="moreActivityHint">آخر العمليات بالتطبيق</small></span>
-          <span class="drawer-chevron" aria-hidden="true">‹</span>
+          <span data-i18n="navActivity">سجل النشاط</span>
         </button>
         <button type="button" class="nav-tab" data-view="settings" id="nav-settings" hidden>
-          <span class="drawer-icon tone-cream" aria-hidden="true">◎</span>
-          <span class="drawer-item-text"><strong data-i18n="navSettings">الإعدادات</strong><small data-i18n="moreSettingsHint">المتابعة والدعوات</small></span>
-          <span class="drawer-chevron" aria-hidden="true">‹</span>
+          <span data-i18n="navSettings">الإعدادات</span>
         </button>
         <label class="drawer-row">
-          <span class="drawer-icon tone-green" aria-hidden="true">◎</span>
-          <span class="drawer-item-text"><strong data-i18n="language">اللغة</strong><small data-i18n="moreLanguageHint">العربية / English</small></span>
+          <span data-i18n="language">اللغة</span>
           <select class="lang-switcher" aria-label="Language / اللغة">
             <option value="ar">العربية</option>
             <option value="en">English</option>
           </select>
         </label>
         <button id="dark-mode-btn" type="button" class="drawer-row drawer-action" aria-pressed="false">
-          <span class="drawer-icon tone-cream" aria-hidden="true">☾</span>
-          <span class="drawer-item-text"><strong id="dark-mode-label">الوضع الليلي</strong><small id="dark-mode-hint">فاتح الآن</small></span>
-          <span class="drawer-chevron" aria-hidden="true">‹</span>
+          <span id="dark-mode-label">الوضع الليلي</span>
+          <small id="dark-mode-hint" class="muted">فاتح الآن</small>
         </button>
         <button id="install-btn" type="button" class="drawer-row drawer-action">
-          <span class="drawer-icon tone-cream" aria-hidden="true">↓</span>
-          <span class="drawer-item-text"><strong data-i18n="installApp">تثبيت التطبيق</strong><small data-i18n="moreInstallHint">على الشاشة الرئيسية</small></span>
-          <span class="drawer-chevron" aria-hidden="true">‹</span>
+          <span data-i18n="installApp">تثبيت التطبيق</span>
         </button>
       </nav>
       <p id="install-hint" class="muted drawer-install-hint" hidden></p>
@@ -189,9 +187,9 @@
 
       <section id="view-students" class="view" hidden aria-labelledby="students-title">
         <h2 id="students-title" class="view-title" data-i18n="studentsTitle">الطلاب</h2>
-        <form id="student-filters" class="filters card students-filter-box" data-i18n-aria="filterSearchLabel" aria-label="بحث وتصفية الطلاب">
+        <form id="student-filters" class="filters students-filters" data-i18n-aria="filterSearchLabel" aria-label="بحث وتصفية الطلاب">
           <label class="student-search-label"><span class="visually-hidden" data-i18n="filterSearchLabel">البحث بالاسم</span>
-            <input type="search" id="filter-search" data-i18n-placeholder="filterSearchPlaceholder" placeholder="ابحث باسم الطالب" autocomplete="off">
+            <input type="search" id="filter-search" data-i18n-placeholder="filterSearchPlaceholder" placeholder="ابحث عن طالب بالاسم" autocomplete="off">
           </label>
           <div class="filter-chips" role="group" data-i18n-aria="filterStatus" aria-label="الحالة">
             <button type="button" class="chip is-active" data-filter-chip="all" data-i18n="filterAll">الكل</button>
@@ -232,17 +230,17 @@
       </section>
 
       <section id="view-student-profile" class="view" hidden aria-labelledby="profile-title">
-        <button id="back-to-students" type="button" class="btn btn-ghost" data-i18n="backToStudents">عودة إلى قائمة الطلاب</button>
+        <button id="back-to-students" type="button" class="btn back-btn" data-i18n="backToStudents">رجوع للطلاب</button>
         <div id="profile-content"></div>
       </section>
 
       <section id="view-teachers" class="view" hidden aria-labelledby="teachers-title">
-<h2 id="teachers-title" class="view-title" data-i18n="teachersTitle">المعلمون</h2>
+        <h2 id="teachers-title" class="view-title" data-i18n="teachersTitle">المعلمون</h2>
         <div id="teachers-content"></div>
       </section>
 
       <section id="view-invitations" class="view" hidden aria-labelledby="invitations-title">
-        <h2 id="invitations-title" class="view-title" data-i18n="invitationsTitle">دعوات الأساتذة</h2>
+        <h2 id="invitations-title" class="view-title" data-i18n="invitationsTitle">الدعوات</h2>
         <div id="invitations-content"></div>
       </section>
 
