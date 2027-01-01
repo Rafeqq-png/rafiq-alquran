@@ -1199,3 +1199,141 @@ dialog { border-radius: var(--radius); background: var(--surface); }
   #back-to-students { display: none !important; }
   .card { box-shadow: none; }
 }
+
+/* ---------- True original design (approved 2027-01-01, v25) ----------
+   The original pre-bottom-nav look on every page: dark-green header
+   with a translucent menu square, cream background, plain white
+   bordered cards, dark readable text, solid green/gold total cards.
+   Kept from later work only: 5-item bottom nav, cream verse card at
+   the very top of home (and sign-in), Android back history,
+   remember-session and all speed logic. No soft boxes, no summary
+   strips, no hero/avatar/tabs, no quick-search/latest-sessions. */
+.menu-btn {
+  background: rgba(255,255,255,.16); color: #fff;
+  width: 42px; height: 42px; border-radius: 10px; font-weight: 400;
+}
+.card { border-top: 1px solid var(--border); }
+.stat-card { border-top: 4px solid var(--green-800); }
+.stat-card.attention { border-top-color: var(--gold); }
+.student-card, .teacher-card, .profile-section, .profile-info-card,
+.teachers-summary-box, .activity-summary-box, .permissions-box,
+.pending-invitations-box, .migration-box, .invite-teacher-box,
+.invite-form-box, .export-box, .settings-privacy-box,
+.invitation-join-note, .quick-search-card, .report-stat {
+  border-top: 1px solid var(--border);
+}
+.needs-followup-card {
+  border-inline-start: 4px solid var(--gold);
+}
+.recent-updates-card { margin-block-end: 0; }
+.recent-updates-card .section-title { margin-block: 0 6px; }
+
+/* Students: plain search + chips above the cards, no wrapper card. */
+.students-filters { display: grid; gap: 10px; margin-block-end: 12px; }
+.students-filters .advanced-filters { margin-top: 0; }
+
+/* Student profile: info card, solid totals, simple lines and lists. */
+.back-btn {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 999px; box-shadow: var(--shadow);
+  margin-block-end: 10px; min-height: 40px; padding: 8px 18px;
+  font-weight: 700; color: var(--green-900);
+}
+.profile-info-card .meta-grid { margin-top: 0; }
+.profile-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.profile-progress-grid { display: grid; gap: 10px; margin-block-end: 10px; }
+.total-card {
+  border: 0; border-radius: var(--radius); box-shadow: var(--shadow);
+  padding: 16px; margin: 0; text-align: center; color: #fff;
+}
+.total-card.memorization { background: var(--green-800); border-top: 0; }
+.total-card.khatma { background: #7c5c10; border-top: 0; }
+.total-card .total-label { color: #fff; opacity: .9; font-weight: 600; font-size: 14px; }
+.total-card.khatma .total-label { color: #fff; }
+.total-card .total-value { color: #fff; font-size: 28px; margin-block: 2px; }
+.total-card .total-sub { color: #fff; opacity: .92; }
+.total-card .progress { background: rgba(255,255,255,.28); }
+.total-card .progress-bar { background: #e9c46a; }
+.total-card .btn { width: 100%; min-height: 44px; margin-top: 10px; font-weight: 800; }
+.total-card.memorization .btn-light,
+.total-card.khatma .btn-light {
+  background: #fff; border-color: #fff;
+}
+.total-card.memorization .btn-light { color: var(--green-900); }
+.total-card.khatma .btn-light { color: #7c5c10; }
+.achievement-lines { list-style: none; margin: 0; padding: 0; }
+.achievement-lines li {
+  padding-block: 7px; border-top: 1px solid var(--border);
+}
+.achievement-lines li:first-child { border-top: 0; padding-top: 2px; }
+.achievement-lines span { color: var(--muted); }
+.achievement-lines strong { color: var(--green-900); }
+.teacher-progress-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.teacher-progress {
+  border: 0; border-top: 1px solid var(--border); border-radius: 0;
+  background: transparent; padding: 11px 2px;
+}
+.teacher-progress:first-child { border-top: 0; padding-top: 2px; }
+.teacher-progress > strong { color: var(--green-900); }
+.teacher-positions { margin-top: 4px; }
+.profile-section .history-list { gap: 0; }
+.profile-section .history-item {
+  border-inline-start: 0; border-top: 1px solid var(--border);
+  padding: 11px 2px;
+}
+.profile-section .history-item:first-child { border-top: 0; padding-top: 2px; }
+
+/* Teachers / reports / settings / invitations / activity: plain cards. */
+.invite-teacher-box .section-title,
+.pending-invitations-box .section-title,
+.invite-form-box .section-title { margin-block: 0 6px; }
+.invite-teacher-box p { margin: 0 0 10px; }
+.report-filters-card { display: grid; gap: 11px; }
+.export-actions {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 12px;
+}
+.export-actions .btn { min-height: 46px; font-weight: 800; }
+.settings-appearance-card { margin-top: 10px; }
+.settings-appearance-card .section-title { margin-block: 0 4px; }
+.activity-list-box { margin-block-end: 0; }
+
+/* Drawer (المزيد): original full simple list. */
+.drawer-brand-icon { display: block; border-radius: 10px; object-fit: cover; flex: none; }
+.drawer-head { align-items: center; }
+.drawer-head > div { flex: 1; min-width: 0; }
+.drawer-nav { display: flex; flex-direction: column; gap: 2px; }
+.drawer-nav .nav-tab, .drawer-row {
+  width: 100%; display: flex; align-items: center; gap: 10px;
+  min-height: 48px; padding: 9px 12px; border: 0; border-radius: 10px;
+  background: transparent; color: var(--text); text-align: start;
+  font: inherit; cursor: pointer;
+}
+.drawer-nav .nav-tab:hover { background: var(--green-100); }
+.drawer-nav .nav-tab.is-active {
+  background: var(--green-100); color: var(--green-900); font-weight: 700;
+}
+.drawer-row select { width: auto; min-height: 38px; padding: 6px 10px; margin-inline-start: auto; }
+.drawer-row small { margin-inline-start: auto; }
+.signout-box {
+  width: 100%; min-height: 48px; border-radius: 12px;
+  background: var(--surface); color: var(--danger);
+  border: 1px solid #eec5c2; font-weight: 800; margin-top: auto;
+}
+
+/* Sign-in: mushaf in a green rounded square, simple note, no boxes. */
+.auth-logo {
+  width: 96px; height: 96px; margin: 0 auto 14px; border-radius: 22px;
+  background: var(--green-800); display: grid; place-items: center;
+  box-shadow: var(--shadow);
+}
+.auth-logo img { width: 80px; height: 80px; border-radius: 16px; object-fit: cover; }
+.remember-note {
+  color: var(--muted); font-size: 13px; line-height: 1.6;
+  margin: 0 0 6px; text-align: center;
+}
+.remember-note strong { color: var(--green-900); display: block; font-size: 14px; }
+:root[data-theme="dark"] .remember-note strong,
+:root[data-theme="dark"] .achievement-lines strong,
+:root[data-theme="dark"] .teacher-progress > strong,
+:root[data-theme="dark"] .back-btn { color: #bbf7d0; }
+:root[data-theme="dark"] .back-btn { background: var(--surface); }
