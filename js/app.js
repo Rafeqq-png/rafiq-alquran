@@ -309,12 +309,9 @@
     }
   }
   function pageTitleFor(view) {
-    return t({
-      dashboard: 'appName', students: 'studentsTitle',
-      'student-profile': 'profileTitle', teachers: 'teachersTitle',
-      invitations: 'invitationsTitle', reports: 'reportsTitle',
-      settings: 'settingsTitle', activity: 'activityTitle'
-    }[view] || 'appName');
+    // Original design: the dark-green header always carries the app
+    // name; each page shows its own title in the body.
+    return t('appName');
   }
   function updatePageTitle() {
     var title = $('page-title');
@@ -355,7 +352,7 @@
     }
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content',
-      state.theme === 'dark' ? '#111827' : '#f6f1e7');
+      state.theme === 'dark' ? '#111827' : '#14532d');
   }
 
   // ---------- Drawer navigation + Android back history ----------
@@ -2082,41 +2079,36 @@
     var prevSearchValue = prevSearch ? prevSearch.value : '';
     var s = data.stats;
     var needs = data.needsFollowUpStudents || [];
-    // Approved soft-box dashboard: welcome + search box, follow-up box,
-    // latest-sessions box. Every section is its own soft box.
-    var firstName = String((state.me && state.me.fullName) || '')
-      .trim().split(/\s+/)[0] || '';
+    // Original design: stat cards, quick-search card, follow-up list
+    // when needed, then latest sessions. Verse stays above the title.
+    function statCard(value, label, attention) {
+      return '<div class="stat-card' + (attention ? ' attention' : '') +
+        '"><div class="stat-value">' + fmtNum(value) +
+        '</div><div class="stat-label">' + escapeHtml(label) +
+        '</div></div>';
+    }
     container.innerHTML =
-      '<section class="card dashboard-summary dashboard-welcome" ' +
-      'aria-label="' + escapeHtml(t('dashboardTitle')) + '">' +
-      '<h3>' + escapeHtml(t('dashboardWelcome', { name: firstName })) +
-      '</h3><p class="dashboard-welcome-summary">' +
-      escapeHtml(t('dashboardWelcomeSummary', {
-        students: fmtNum(s.totalStudents || 0),
-        teachers: fmtNum(s.totalTeachers || 0),
-        needs: fmtNum(s.needsFollowUp || 0)
-      })) + '</p>' +
-      '<div class="dashboard-metrics visually-hidden">' +
-      summaryMetric(s.totalStudents, t('statTotalStudents')) +
-      summaryMetric(s.activeStudents, t('statActiveStudents')) +
-      summaryMetric(s.totalTeachers, t('statTotalTeachers')) +
-      summaryMetric(s.needsFollowUp, t('statNeedsFollowUp'),
-        s.needsFollowUp > 0) + '</div>' +
-      '<div class="dashboard-actions">' +
-      '<button type="button" id="dashboard-add-student-btn" ' +
-      'class="btn btn-primary dashboard-add-student">' +
-      escapeHtml(t('addStudent')) + '</button>' +
+      '<div class="stats-grid">' +
+      statCard(s.totalStudents, t('statTotalStudents')) +
+      statCard(s.totalTeachers, t('statTotalTeachers')) +
+      statCard(s.activeStudents, t('statActiveStudents')) +
+      statCard(s.needsFollowUp, t('statNeedsFollowUp'),
+        s.needsFollowUp > 0) +
+      statCard(s.archivedStudents, t('statArchivedStudents')) +
+      '</div>' +
+      '<section class="card quick-search-card"><h3 class="section-title">' +
+      escapeHtml(t('quickSearchTitle')) + '</h3>' +
       '<form id="quick-search" class="quick-search-row" role="search">' +
       '<input type="search" id="quick-search-input" aria-label="' +
       escapeHtml(t('quickSearchLabel')) + '" placeholder="' +
       escapeHtml(t('quickSearchPlaceholder')) + '">' +
-      '<button type="submit" class="btn btn-primary search-submit" ' +
-      'aria-label="' + escapeHtml(t('search')) + '">⌕</button></form></div>' +
-      '<div class="dashboard-summary-foot">' +
-      escapeHtml(t('statArchivedStudents')) + ': ' +
-      fmtNum(s.archivedStudents || 0) + '</div></section>' +
+      '<button type="submit" class="btn btn-primary search-submit">' +
+      escapeHtml(t('search')) + '</button></form>' +
+      '<button type="button" id="dashboard-add-student-btn" ' +
+      'class="btn btn-gold dashboard-add-student">' +
+      escapeHtml(t('addStudent')) + '</button></section>' +
       (needs.length
-        ? '<section class="card dashboard-attention needs-followup-card">' +
+        ? '<section class="card needs-followup-card">' +
           '<div class="dashboard-section-head"><h3>' +
           escapeHtml(t('needsFollowUpTitle')) +
           ' <span class="badge attention">' + fmtNum(needs.length) +
@@ -2125,8 +2117,7 @@
             { days: fmtNum(data.followUpDays) })) + '</span></div>' +
           '<ul class="student-list">' +
           needs.map(studentCardHtml).join('') + '</ul></section>'
-        : '<p class="dashboard-clear"><span aria-hidden="true">✓</span> ' +
-          escapeHtml(t('needsFollowUpEmpty')) + '</p>') +
+        : '') +
       '<section class="card dashboard-recent">' +
       '<div class="dashboard-section-head"><h3>' +
       escapeHtml(t('recentSessionsTitle')) + '</h3>' +
@@ -2332,8 +2323,8 @@
       '</div></section>' +
 
       '<section class="card profile-section followup-box"><div class="profile-section-head"><h3>' +
-      escapeHtml(t('followUpBoxTitle')) + '</h3><span class="profile-section-note">' +
-      escapeHtml(t('perTeacherTitle')) + '</span></div>' +
+      escapeHtml(t('perTeacherTitle')) + '</h3><span class="profile-section-note">' +
+      escapeHtml(t('followUpBoxTitle')) + '</span></div>' +
       perTeacherHtml(data.perTeacher) + '</section>' +
 
       '<section class="card profile-section profile-history last-session-box">' +
@@ -2484,7 +2475,7 @@
     var lastRead = recSessions[0]
       ? recitationRangeLabel(recSessions[0]) : '—';
     return '<div class="profile-progress-grid"><div class="total-card memorization">' +
-      '<div class="total-head"><span class="total-label">' + escapeHtml(t('sessionKindMemorization')) + '</span><span class="total-details">' + escapeHtml(t('details')) + '</span></div>' +
+      '<div class="total-head"><span class="total-label">' + escapeHtml(t('memorizationTotalTitle')) + '</span></div>' +
       '<div class="total-value">' +
       escapeHtml(t('ayahsCount', { count: fmtNum(a.memorizedAyahs || 0) })) + '</div>' +
       '<div class="total-sub">' + fmtNum(a.memorizedPercent || 0) + '% · ' +
@@ -2496,10 +2487,9 @@
       escapeHtml(memNext) + '</button></div>' +
       '<div class="total-card khatma">' +
       '<div class="total-head"><span class="total-label">' +
-      escapeHtml(t('sessionKindRecitation')) +
+      escapeHtml(t('khatmaCurrent')) +
       (active ? ' · ' + escapeHtml(t('khatmaNumber',
         { number: fmtNum(active.khatmaNumber) })) : '') +
-      '</span><span class="total-details">' + escapeHtml(t('details')) +
       '</span></div>' +
       '<div class="total-value">' +
       escapeHtml(t('ayahsCount',
