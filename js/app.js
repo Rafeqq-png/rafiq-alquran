@@ -296,13 +296,19 @@
   function updateCurrentUserLabel() {
     if (!state.me) return;
     var role = t(state.me.role === 'admin' ? 'roleAdmin' : 'roleTeacher');
-    var label = state.me.fullName + ' ، ' + role;
-    if (state.lang !== 'ar') label = state.me.fullName + ', ' + role;
-    $('current-user').textContent = label;
+    $('current-user').textContent = state.me.fullName + ' - ' + role;
     var drawerUser = $('drawer-user');
     if (drawerUser) drawerUser.textContent = state.me.fullName;
     var drawerRole = $('drawer-role');
-    if (drawerRole) drawerRole.textContent = role;
+    if (drawerRole) {
+      drawerRole.textContent = t(state.me.role === 'admin'
+        ? 'roleAdminFull' : 'roleTeacher');
+    }
+    var drawerAvatar = $('drawer-avatar');
+    if (drawerAvatar) {
+      drawerAvatar.textContent =
+        Array.from(String(state.me.fullName || '?').trim())[0] || '?';
+    }
   }
   function pageTitleFor(view) {
     // Original design: the dark-green header always carries the app
@@ -1898,22 +1904,46 @@
     var labelKey = FIELD_LABEL_KEYS[key];
     return labelKey ? t(labelKey) : key; // legacy Arabic labels pass through
   }
+  function activityTone(action) {
+    return /recitation|khatma/.test(action || '') ? 'tone-cream'
+      : 'tone-green';
+  }
+  function activityIconSvg(action) {
+    var a = action || '';
+    if (/student/.test(a)) {
+      return '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/>' +
+        '<path d="M5 20c.8-3.6 3.6-5.4 7-5.4s6.2 1.8 7 5.4"/></svg>';
+    }
+    if (/teacher|invitation|migration|admin/.test(a)) {
+      return '<svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.2"/>' +
+        '<path d="M3.5 19.5c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5"/>' +
+        '<circle cx="17" cy="9.5" r="2.6"/>' +
+        '<path d="M16.5 15.2c2.2.2 3.6 1.6 4 4.3"/></svg>';
+    }
+    if (/settings/.test(a)) {
+      return '<svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/>' +
+        '<circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg>';
+    }
+    // Memorization / recitation sessions: open mushaf.
+    return '<svg viewBox="0 0 24 24"><path d="M12 6c-1.8-1.6-4.2-2.2-7-2v13c2.8-.2 5.2.4 7 2 ' +
+      '1.8-1.6 4.2-2.2 7-2V4c-2.8-.2-5.2.4-7 2Z"/><path d="M12 6v13"/></svg>';
+  }
   function activityItemHtml(item) {
     var labelKey = ACTION_LABEL_KEYS[item.action];
     var label = labelKey ? t(labelKey) : item.action;
-    var student = item.studentName
-      ? ' — ' + escapeHtml(t('studentLabel', { name: item.studentName })) : '';
     var fields = (item.changedFields && item.changedFields.length)
       ? '<div class="muted">' + escapeHtml(t('changedFields')) + ': ' +
         escapeHtml(item.changedFields.map(fieldLabel).join(state.lang === 'ar' ? '\u060c ' : ', ')) + '</div>' : '';
-    var initial = Array.from(String(item.studentName ||
-      item.teacherName || '?').trim())[0] || '?';
-    return '<li class="activity-item"><span class="activity-avatar" ' +
-      'aria-hidden="true">' + escapeHtml(initial) + '</span>' +
+    return '<li class="activity-item"><span class="activity-avatar ' +
+      activityTone(item.action) + '" aria-hidden="true">' +
+      activityIconSvg(item.action) + '</span>' +
       '<div class="activity-main"><strong>' + escapeHtml(label) +
-      '</strong>' + student +
-      '<div class="muted">' + escapeHtml(t('byTeacher', { name: item.teacherName || '—' })) +
-      ' • ' + fmtDateTime(item.timestamp) + '</div>' + fields +
+      '</strong>' +
+      (item.studentName
+        ? '<div class="activity-student">' +
+          escapeHtml(item.studentName) + '</div>' : '') +
+      '<div class="muted">' + fmtDateTime(item.timestamp) + ' - ' +
+      escapeHtml(item.teacherName || '—') + '</div>' + fields +
       '</div></li>';
   }
   function activityListHtml(items) {
@@ -1946,7 +1976,7 @@
     var memoPct = totals.memorizedPercent != null ? totals.memorizedPercent : 0;
     var khatma = student.activeKhatma;
     var metaLine = [student.age != null
-        ? t('age') + ' ' + fmtNum(student.age) : '',
+        ? t('ageYears', { age: fmtNum(student.age) }) : '',
       student.schoolGrade || '',
       t('lastFollowUp') + ': ' + (staleDays === null
         ? t('needsFollowUpNoUpdates')
@@ -1965,17 +1995,21 @@
       '<div class="meta-line">' + escapeHtml(metaLine) + '</div></div>' +
       '<span class="student-card-badges">' + statusBadge(student.status) +
       ' ' + attention + '</span></div>' +
-      '<div class="card-progress">' + escapeHtml(t('memorizationLabel')) +
-      ' <strong>' + escapeHtml(t('ayahsCount', { count: fmtNum(memoAyahs) })) +
-      '</strong> <span class="muted">(' + fmtNum(memoPct) + '%)</span>' +
-      progressBarHtml(memoPct, false) + '</div>' +
-      '<div class="card-progress">' + escapeHtml(t('khatmaCurrent')) +
+      '<div class="card-progress"><span class="progress-label">' +
+      escapeHtml(t('memorizationLabel')) + '</span>' +
+      progressBarHtml(memoPct, false) +
+      '<span class="progress-count">' +
+      escapeHtml(t('ayahsCount', { count: fmtNum(memoAyahs) })) +
+      '</span></div>' +
+      '<div class="card-progress"><span class="progress-label">' +
+      escapeHtml(t('sessionKindRecitation')) + '</span>' +
       (khatma
-        ? ' <strong>' + escapeHtml(t('ayahsCount',
-            { count: fmtNum(khatma.readAyahs || 0) })) + '</strong>' +
-          ' <span class="muted">(' + fmtNum(khatma.progressPercent) + '%)</span>' +
-          progressBarHtml(khatma.progressPercent, true)
-        : ' <span class="muted">' + escapeHtml(t('khatmaNone')) + '</span>') +
+        ? progressBarHtml(khatma.progressPercent, true) +
+          '<span class="progress-count">' +
+          escapeHtml(t('ayahsCount',
+            { count: fmtNum(khatma.readAyahs || 0) })) + '</span>'
+        : '<span class="muted progress-none">' +
+          escapeHtml(t('khatmaNone')) + '</span>') +
       '</div>' +
       '<div class="quick-actions">' +
       '<button type="button" class="btn btn-primary" data-quick-memorize="' +
@@ -2013,23 +2047,41 @@
     var container = $('dashboard-content');
     var s = data.stats;
     var needs = data.needsFollowUpStudents || [];
-    // True original dashboard: stat cards, follow-up list when needed,
-    // then latest updates. Verse card stays above the title.
-    function statCard(value, label, attention) {
-      return '<div class="stat-card' + (attention ? ' attention' : '') +
-        '"><div class="stat-value">' + fmtNum(value) +
+    // Refined v3 dashboard: four icon stat cards, latest updates, then
+    // the follow-up list — or the pale-green all-followed-up box.
+    function statCard(value, label, icon, tone) {
+      return '<div class="stat-card"><span class="stat-icon ' + tone +
+        '" aria-hidden="true">' + icon + '</span>' +
+        '<div class="stat-value">' + fmtNum(value) +
         '</div><div class="stat-label">' + escapeHtml(label) +
         '</div></div>';
     }
+    var personIcon = '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" ' +
+      'r="3.6"/><path d="M5 20c.8-3.6 3.6-5.4 7-5.4s6.2 1.8 7 5.4"/></svg>';
+    var peopleIcon = '<svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" ' +
+      'r="3.2"/><path d="M3.5 19.5c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5"/>' +
+      '<circle cx="17" cy="9.5" r="2.6"/>' +
+      '<path d="M16.5 15.2c2.2.2 3.6 1.6 4 4.3"/></svg>';
+    var checkIcon = '<svg viewBox="0 0 24 24"><path d="m4.5 12.5 5 5 ' +
+      '10-11"/></svg>';
+    var clockIcon = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" ' +
+      'r="8.5"/><path d="M12 7.5V12l3 2"/></svg>';
     container.innerHTML =
       '<div class="stats-grid">' +
-      statCard(s.totalStudents, t('statTotalStudents')) +
-      statCard(s.totalTeachers, t('statTotalTeachers')) +
-      statCard(s.activeStudents, t('statActiveStudents')) +
+      statCard(s.totalStudents, t('statTotalStudents'),
+        personIcon, 'tone-green') +
+      statCard(s.totalTeachers, t('statTotalTeachers'),
+        peopleIcon, 'tone-cream') +
+      statCard(s.activeStudents, t('statActiveStudents'),
+        checkIcon, 'tone-green') +
       statCard(s.needsFollowUp, t('statNeedsFollowUp'),
-        s.needsFollowUp > 0) +
-      statCard(s.archivedStudents, t('statArchivedStudents')) +
+        clockIcon, 'tone-cream') +
       '</div>' +
+      '<section class="card recent-updates-card">' +
+      '<h3 class="section-title">' +
+      escapeHtml(t('recentUpdates')) + '</h3>' +
+      activityListHtml((data.recentActivity || []).slice(0, 10)) +
+      '</section>' +
       (needs.length
         ? '<section class="card needs-followup-card">' +
           '<h3 class="section-title">' +
@@ -2040,12 +2092,12 @@
             { days: fmtNum(data.followUpDays) })) + '</p>' +
           '<ul class="student-list">' +
           needs.map(studentCardHtml).join('') + '</ul></section>'
-        : '') +
-      '<section class="card recent-updates-card">' +
-      '<h3 class="section-title">' +
-      escapeHtml(t('recentUpdates')) + '</h3>' +
-      activityListHtml((data.recentActivity || []).slice(0, 10)) +
-      '</section>';
+        : '<section class="all-followed-box">' +
+          '<span class="all-followed-check" aria-hidden="true">' +
+          checkIcon + '</span><div><strong>' +
+          escapeHtml(t('allFollowedUpTitle')) + '</strong>' +
+          '<span>' + escapeHtml(t('allFollowedUpBody')) +
+          '</span></div></section>');
     bindStudentCards(container);
   }
   async function loadDashboard() {
@@ -2090,8 +2142,16 @@
         escapeHtml(t('studentsEmpty')) + '</div>';
       return;
     }
-    container.innerHTML = '<p class="results-count muted">' +
-      escapeHtml(t('resultsCount', { count: fmtNum(data.students.length) })) + '</p>' +
+    var subtitle = $('students-subtitle');
+    if (subtitle) {
+      var activeCount = state.bundle && state.bundle.dashboard
+        ? state.bundle.dashboard.stats.activeStudents
+        : data.students.length;
+      subtitle.textContent = state.lang === 'ar' && activeCount === 2
+        ? 'طالبان نشطان'
+        : t('studentsSubtitleActive', { count: fmtNum(activeCount) });
+    }
+    container.innerHTML =
       '<ul class="student-list">' + data.students.map(studentCardHtml).join('') + '</ul>';
     bindStudentCards(container);
   }
@@ -2184,37 +2244,35 @@
           escapeHtml(t('unarchiveStudent')) + '</button>' : '')
       : '<button type="button" class="btn btn-small" id="archive-student-btn">' +
         escapeHtml(t('archiveStudent')) + '</button>';
-    // True original profile: name, simple info card, solid total cards,
-    // achievement lines, per-teacher list, then history sections in
-    // order (no hero, no avatar, no tabs).
+    // Refined v3 profile: name + facts line, side-by-side solid totals,
+    // achievement stats, per-teacher progress, info card, then history.
+    var factsLine = [st.age == null ? ''
+        : t('ageYears', { age: fmtNum(st.age) }),
+      st.schoolGrade || '',
+      t(st.status === 'active' ? 'statusActive'
+        : st.status === 'archived' ? 'statusArchived' : 'statusInactive')]
+      .filter(Boolean).join(' - ');
     $('profile-content').innerHTML =
-      '<h2 class="view-title" id="profile-title">' +
-      escapeHtml(st.fullName) + ' ' + statusBadge(st.status) + '</h2>' +
-      '<section class="card profile-info-card">' +
-      '<dl class="meta-grid">' +
-      (st.age == null ? '' : meta(t('age'), fmtNum(st.age))) +
-      (st.schoolGrade ? meta(t('schoolGrade'), st.schoolGrade) : '') +
-      meta(t('registrationDate'), fmtDate(st.registrationDate)) +
-      meta(t('lastUpdate'), fmtDateTime(st.lastActivityAt)) +
-      '</dl>' +
-      (st.generalNotes
-        ? '<p class="profile-notes">' + escapeHtml(st.generalNotes) + '</p>' : '') +
-      '<div class="profile-actions"><button type="button" class="btn btn-small" id="edit-student-btn">' +
-      escapeHtml(t('editStudent')) + '</button>' + archiveBtn + '</div></section>' +
+      '<h2 class="view-title profile-name" id="profile-title">' +
+      escapeHtml(st.fullName) + '</h2>' +
+      '<p class="view-subtitle profile-facts-line">' +
+      escapeHtml(factsLine) + '</p>' +
 
       totalCardsHtml(data) +
 
       '<section class="card profile-section"><h3 class="section-title">' +
       escapeHtml(t('achievementTitle')) + '</h3>' +
+      '<div class="achievement-stats">' +
+      achievementStat(fmtNum(a.memorizedSurahCount || 0),
+        t('colMemorizedSurahs')) +
+      achievementStat(fmtNum(a.fullyMemorizedAjza || 0),
+        t('fullyAjzaShort')) +
+      achievementStat(fmtNum(a.completedKhatmas || 0),
+        t('colCompletedKhatmas')) +
+      '</div>' +
       '<ul class="achievement-lines">' +
-      achievementLine(t('memorizedSurahCount'),
-        fmtNum(a.memorizedSurahCount || 0)) +
       achievementLine(t('memorizedAjzaApprox'),
         fmtNum(a.memorizedAjzaApprox || 0)) +
-      achievementLine(t('fullyMemorizedAjza'),
-        fmtNum(a.fullyMemorizedAjza || 0)) +
-      achievementLine(t('completedKhatmasCount'),
-        fmtNum(a.completedKhatmas || 0)) +
       achievementLine(t('totalSessions'), fmtNum(a.totalSessions || 0)) +
       achievementLine(t('lastMemorizationPosition'),
         a.lastMemorizationPosition
@@ -2230,6 +2288,16 @@
       '<section class="card profile-section"><h3 class="section-title">' +
       escapeHtml(t('perTeacherTitle')) + '</h3>' +
       perTeacherHtml(data.perTeacher) + '</section>' +
+
+      '<section class="card profile-info-card">' +
+      '<dl class="meta-grid">' +
+      meta(t('registrationDate'), fmtDate(st.registrationDate)) +
+      meta(t('lastUpdate'), fmtDateTime(st.lastActivityAt)) +
+      '</dl>' +
+      (st.generalNotes
+        ? '<p class="profile-notes">' + escapeHtml(st.generalNotes) + '</p>' : '') +
+      '<div class="profile-actions"><button type="button" class="btn btn-small" id="edit-student-btn">' +
+      escapeHtml(t('editStudent')) + '</button>' + archiveBtn + '</div></section>' +
 
       '<section class="card profile-section">' +
       '<div class="profile-panel-head"><h3>' + escapeHtml(t('memorizationTitle')) +
@@ -2315,6 +2383,11 @@
     });
   }
 
+  function achievementStat(value, label) {
+    return '<div class="achievement-stat"><strong>' +
+      escapeHtml(value) + '</strong><span>' + escapeHtml(label) +
+      '</span></div>';
+  }
   function achievementLine(label, value) {
     return '<li><span>' + escapeHtml(label) + ':</span> <strong>' +
       escapeHtml(value) + '</strong></li>';
@@ -2434,10 +2507,14 @@
         metrics.push(t('recitationAyahs') + ' ' + fmtNum(b.recitationAyahs));
       }
       return '<li class="teacher-progress">' +
-        '<strong>' + escapeHtml(b.teacherName || '—') + '</strong>' +
-        '<div class="muted">' + escapeHtml(t('lastSessionDate')) + ' · ' +
-        fmtDate(b.lastSessionDate) + ' · ' +
-        escapeHtml(metrics.join(' · ')) + '</div>' +
+        '<div class="teacher-progress-head">' +
+        '<span class="teacher-avatar" aria-hidden="true">' +
+        '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/>' +
+        '<path d="M5 20c.8-3.6 3.6-5.4 7-5.4s6.2 1.8 7 5.4"/></svg></span>' +
+        '<div><strong>' + escapeHtml(b.teacherName || '—') + '</strong>' +
+        '<span class="muted">' + escapeHtml(t('lastSessionDate')) + ' ' +
+        fmtDate(b.lastSessionDate) + ' - ' +
+        escapeHtml(metrics.join(' · ')) + '</span></div></div>' +
         '<div class="teacher-positions">' +
         profilePosition(t('lastMemorizationPosition'), b.latestMemorization
           ? positionLabel(b.latestMemorization.lastSurahNumber,
@@ -2580,24 +2657,47 @@
     state.teachers = teachers;
     var isAdmin = state.me.role === 'admin';
     var joiner = state.lang === 'ar' ? '\u060c ' : ', ';
-    // True original: simple teacher cards, then the invite card.
+    // Refined v3: pale-green summary, teacher cards, invite card.
+    var activeTeachers = teachers.filter(function (x) {
+      return x.status === 'active';
+    }).length;
+    var summaryText = state.lang === 'ar' && activeTeachers === 1
+      ? 'معلم نشط واحد'
+      : state.lang === 'ar' && activeTeachers === 2
+        ? 'معلمان نشطان'
+        : t('activeTeachersSummary', { count: fmtNum(activeTeachers) });
     container.innerHTML =
+      '<section class="teachers-summary-box">' +
+      '<span class="summary-icon" aria-hidden="true">' +
+      '<svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.2"/>' +
+      '<path d="M3.5 19.5c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5"/>' +
+      '<circle cx="17" cy="9.5" r="2.6"/>' +
+      '<path d="M16.5 15.2c2.2.2 3.6 1.6 4 4.3"/></svg></span>' +
+      '<div><strong>' + escapeHtml(summaryText) + '</strong>' +
+      '<span>' + escapeHtml(t('allTeachersFollowAll')) +
+      '</span></div></section>' +
       (isAdmin ? '' : '<p class="card muted">' +
         escapeHtml(t('teachersAdminOnlyNote')) + '</p>') +
       '<ul class="teacher-list">' + teachers.map(function (teacher) {
         var students = (teacher.studentsFollowed || [])
           .map(function (st) { return st.fullName; }).join(joiner);
+        var initial = Array.from(
+          String(teacher.fullName || '?').trim())[0] || '?';
         return '<li class="card teacher-card"><div class="card-top">' +
+          '<span class="teacher-card-avatar" aria-hidden="true">' +
+          escapeHtml(initial) + '</span>' +
           '<div class="teacher-card-heading"><span class="student-name">' +
           escapeHtml(teacher.fullName) + '</span>' +
-          '<span class="muted">' +
-          escapeHtml(t(teacher.status === 'active'
-            ? 'statusActive' : 'statusInactive')) + ' · ' +
-          escapeHtml(roleLabel(teacher.role)) + '</span></div>' +
-          '<span>' + (teacher.role === 'admin'
-            ? '<span class="badge admin">' + escapeHtml(t('roleAdmin')) +
-              '</span> ' : '') + statusBadge(teacher.status) +
+          '<span class="teacher-role">' +
+          escapeHtml(teacher.role === 'admin'
+            ? t('roleAdminFull') : roleLabel(teacher.role)) +
           '</span></div>' +
+          '<span>' + statusBadge(teacher.status) +
+          '</span></div>' +
+          '<p class="teacher-permissions">' +
+          escapeHtml(teacher.role === 'admin'
+            ? t('adminPermissionsBody') : t('teacherPermissionsBody')) +
+          '</p>' +
           '<dl class="meta-grid">' + meta(t('email'), teacher.email) +
           meta(t('studentsFollowedCount'),
             fmtNum(teacher.studentsFollowedCount || 0)) +
@@ -2622,10 +2722,12 @@
           escapeHtml(t('inviteFormTitle')) + '</h3><p class="muted">' +
           escapeHtml(t('inviteNewTeacherHint')) + '</p>' +
           '<form id="teachers-invite-form" class="form-grid">' +
-          '<label>' + escapeHtml(t('email')) +
-          '<input id="teachers-invite-email" type="email" dir="ltr" ' +
+          '<label><span class="visually-hidden">' +
+          escapeHtml(t('inviteEmailLabel')) + '</span>' +
+          '<span class="input-icon-wrap">' +
+          '<input id="teachers-invite-email" type="email" ' +
           'maxlength="160" placeholder="' +
-          escapeHtml(t('email')) + '"></label>' +
+          escapeHtml(t('inviteEmailLabel')) + '"></span></label>' +
           '<button type="submit" class="btn btn-primary full-btn">' +
           escapeHtml(t('sendInviteShort')) + '</button></form></section>' : '');
     var inviteForm = $('teachers-invite-form');
@@ -2686,17 +2788,25 @@
       state.migration = migration;
       container.innerHTML =
         '<div class="card invite-form-box"><h3 class="section-title">' + escapeHtml(t('inviteFormTitle')) + '</h3>' +
+        '<p class="muted invite-validity">' +
+        escapeHtml(t('invitationValidityNote', { days: fmtNum(
+          (state.bundle && state.bundle.settings &&
+           state.bundle.settings.invitationExpiryDays) || 7) })) + '</p>' +
         '<form id="invite-form" class="form-grid">' +
+        '<label><span class="visually-hidden">' +
+        escapeHtml(t('inviteEmailLabel')) + '</span>' +
+        '<span class="input-icon-wrap">' +
+        '<input name="email" type="email" required maxlength="160" ' +
+        'placeholder="' + escapeHtml(t('inviteEmailLabel')) +
+        '"></span></label>' +
         '<div class="form-grid two">' +
         '<label>' + escapeHtml(t('inviteNameLabel')) +
         '<input name="fullName" required maxlength="120" placeholder="' +
         escapeHtml(t('invitationFormNamePlaceholder')) + '"></label>' +
-        '<label>' + escapeHtml(t('inviteEmailLabel')) +
-        '<input name="email" type="email" dir="ltr" required maxlength="160"></label>' +
-        '</div>' +
         '<label>' + escapeHtml(t('inviteRoleLabel')) + '<select name="role">' +
         '<option value="teacher">' + escapeHtml(t('roleTeacher')) + '</option>' +
         '<option value="admin">' + escapeHtml(t('roleAdmin')) + '</option></select></label>' +
+        '</div>' +
         '<div><button type="submit" class="btn btn-primary full-btn">' +
         escapeHtml(t('sendInvitation')) + '</button></div>' +
         '<p id="invite-form-error" class="error-text" role="alert" hidden></p>' +
@@ -2706,12 +2816,18 @@
         (state.invitations.length
           ? '<ul class="invitation-list">' +
             state.invitations.map(invitationCardHtml).join('') + '</ul>'
-          : '<p class="empty-state">' +
-            escapeHtml(t('noPendingInvitations')) + '<br><span class="muted">' +
-            escapeHtml(t('invitationValidityNote', { days: fmtNum(
-              (state.bundle && state.bundle.settings &&
-               state.bundle.settings.invitationExpiryDays) || 7) })) +
-            '</span></p>') + '</section>' +
+          : '<div class="pending-empty">' +
+            '<span class="pending-empty-icon" aria-hidden="true">' +
+            '<svg viewBox="0 0 24 24"><rect x="3" y="5.5" width="18" ' +
+            'height="13" rx="2"/><path d="m3.5 7 8.5 6 8.5-6"/></svg></span>' +
+            '<p class="muted">' + escapeHtml(t('noPendingInvitations')) +
+            '</p></div>') + '</section>' +
+        '<section class="secure-join-box">' +
+        '<span class="all-followed-check" aria-hidden="true">' +
+        '<svg viewBox="0 0 24 24"><path d="m4.5 12.5 5 5 10-11"/></svg>' +
+        '</span><div><strong>' + escapeHtml(t('secureJoinTitle')) +
+        '</strong><span>' + escapeHtml(t('secureJoinBody')) +
+        '</span></div></section>' +
         migrationSectionHtml(migration);
       if (state.pendingInviteEmail) {
         $('invite-form').elements.email.value = state.pendingInviteEmail;
@@ -2954,8 +3070,10 @@
       ['needsFollowUp', 'reportNeedsFollowUp'],
       ['completedKhatmas', 'reportCompletedKhatmas']
     ];
-    // True original: one filter card (type, search, advanced filters),
-    // run button, result table, then export/print actions.
+    // Refined v3: filter card, full run button, two stat cards,
+    // result table, then export (white) / print (gold) actions.
+    var reportStats = state.bundle && state.bundle.dashboard
+      ? state.bundle.dashboard.stats : null;
     container.innerHTML =
       '<form id="report-filters" class="filters card report-filters-card">' +
       '<label>' + escapeHtml(t('reportType')) +
@@ -2983,14 +3101,34 @@
       '<input type="date" id="report-date-from"></label>' +
       '<label>' + escapeHtml(t('dateTo')) +
       '<input type="date" id="report-date-to"></label></div></details>' +
-      '<button type="submit" class="btn btn-primary full-btn">' +
-      escapeHtml(t('runReport')) + '</button></form>' +
+      '</form>' +
+      '<button type="submit" form="report-filters" ' +
+      'class="btn btn-primary full-btn report-run-btn">' +
+      escapeHtml(t('runReport')) + '</button>' +
+      (reportStats
+        ? '<div class="report-stats">' +
+          '<div class="stat-card"><span class="stat-icon tone-green" ' +
+          'aria-hidden="true"><svg viewBox="0 0 24 24">' +
+          '<circle cx="12" cy="8" r="3.6"/>' +
+          '<path d="M5 20c.8-3.6 3.6-5.4 7-5.4s6.2 1.8 7 5.4"/></svg></span>' +
+          '<div class="stat-value">' + fmtNum(reportStats.activeStudents) +
+          '</div><div class="stat-label">' +
+          escapeHtml(t('activeStudentStat')) + '</div></div>' +
+          '<div class="stat-card"><span class="stat-icon tone-green" ' +
+          'aria-hidden="true"><svg viewBox="0 0 24 24">' +
+          '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>' +
+          '</svg></span>' +
+          '<div class="stat-value">' + fmtNum(reportStats.needsFollowUp) +
+          '</div><div class="stat-label">' +
+          escapeHtml(t('needsFollowUpStat')) + '</div></div></div>'
+        : '') +
       '<div id="report-result"></div>' +
       '<div class="export-actions">' +
-      '<button type="button" class="btn btn-primary" ' +
+      '<button type="button" class="btn" ' +
       'id="report-export" disabled>' + escapeHtml(t('exportReportFile')) +
-      '</button><button type="button" class="btn" id="report-print" ' +
-      'disabled>' + escapeHtml(t('printReport')) + '</button></div>';
+      '</button><button type="button" class="btn btn-gold" ' +
+      'id="report-print" disabled>' + escapeHtml(t('printReport')) +
+      '</button></div>';
     $('report-filters').addEventListener('submit', function (e) {
       e.preventDefault(); loadReport();
     });
@@ -3074,7 +3212,7 @@
   function renderSettings(settings) {
     var container = $('settings-content');
     var s = settings;
-    // True original: one settings card, save button, appearance card.
+    // Refined v3: label/value rows, save button, appearance card.
     container.innerHTML =
       '<form id="settings-form" class="settings-form">' +
       '<section class="card settings-box"><div class="form-grid">' +
@@ -3089,7 +3227,8 @@
       escapeHtml(s.invitationExpiryDays) + '">' +
       '<span class="field-hint">' +
       escapeHtml(t('invitationExpiryDaysHint')) + '</span></label>' +
-      '<div class="settings-row"><span>' + escapeHtml(t('language')) +
+      '<div class="settings-row"><span>' +
+      escapeHtml(t('appLanguageLabel')) +
       '</span><select class="lang-switcher" aria-label="Language / اللغة">' +
       '<option value="ar">العربية</option>' +
       '<option value="en">English</option></select></div>' +
@@ -3101,7 +3240,9 @@
       '<h3 class="section-title">' + escapeHtml(t('appearanceTitle')) + '</h3>' +
       '<div class="settings-row"><span>' + escapeHtml(t('darkMode')) +
       '</span><button type="button" id="settings-theme-btn" ' +
-      'class="btn btn-small" aria-pressed="false"></button></div></section>';
+      'class="btn btn-small theme-switch" aria-pressed="false"></button></div>' +
+      '<p class="muted theme-saved-note">' +
+      escapeHtml(t('themeSavedOnDevice')) + '</p></section>';
     container.querySelectorAll('.lang-switcher').forEach(function (sel) {
       sel.value = state.lang;
       sel.addEventListener('change', function () {
